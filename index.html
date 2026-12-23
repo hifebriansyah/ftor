@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0c0d11">
+<title>FTor • Movies</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23a990ff' d='M4 1 30 16 4 31V21L14 16 4 11Z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <a class="brand" href="#/" aria-label="FTor home">
+      <svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <path fill="#b19aff" d="M5 1Q2 0 2 4v6l14 8L2 26v6q0 4 4 2l25-14q4-2 0-5Z"/>
+        <path fill="#8255ff" d="m2 14 7 4-7 4Z"/>
+      </svg>FTor
+    </a>
+    <nav aria-label="Main">
+      <a href="#/">Discover</a>
+      <a href="#/list">My list</a>
+      <a href="#/downloads">Downloads<span id="active"></span></a>
+    </nav>
+    <form id="search" role="search">
+      <button aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg></button>
+      <input id="query" type="search" placeholder="Search movies or IMDb ID" aria-label="Search movies or IMDb ID" maxlength="100" autocomplete="off" required>
+      <kbd>/</kbd>
+    </form>
+  </div>
+</header>
+<main class="wrap" id="app"></main>
+<dialog id="player">
+  <div class="row"><strong id="playing"></strong><button aria-label="Close player" id="close">×</button></div>
+  <video controls playsinline></video>
+</dialog>
+<div role="status" id="toast"></div>
+</body>
+</html>

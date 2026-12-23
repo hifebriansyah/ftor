@@ -1,0 +1,343 @@
+'use strict';
+const $ = selector => document.querySelector(selector);
+const app = $('#app');
+const query = $('#query');
+const icons = {
+  plus:'M12 5v14M5 12h14', check:'m5 12 4 4 10-10', left:'m15 6-6 6 6 6',
+  right:'m9 6 6 6-6 6', down:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+  play:'M6 4v16l13-8Z', arrow:'M4 12h16m-6-6 6 6-6 6',
+  external:'M14 4h6v6m0-6L10 14m-1-9H4v15h15v-5'
+};
+const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[name]}"/></svg>`;
+const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g,c=>(
+  {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dateLabel = day => new Date(day+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
+const imdb = id => 'https://www.imdb.com/title/'+id+'/';
+const artwork = (id, type) => `https://images.metahub.space/${type}/${type==='poster'?'small':'medium'}/${id}/img`;
+const saved = JSON.parse(localStorage.getItem('ftor.list') || '{}');
+const movies = new Map();
+let listings, slide=0, featured=[], revision=0, jobs=[], timer, toastTimer, todayOnly=false;
+
+function toast(message) {
+  clearTimeout(toastTimer);
+  $('#toast').textContent=message;
+  toastTimer=setTimeout(()=>$('#toast').textContent='',3200);
+}
+
+async function api(path, body) {
+  const response=await fetch('/api/'+path, body ? {
+    method:'POST', headers:{'Content-Type':'application/json','X-FTor':'1'}, body:JSON.stringify(body)
+  } : {cache:'no-store'});
+  if (!response.ok) throw new Error((await response.text()).slice(0,160) || 'Server unavailable.');
+  if (!body) return response.json();
+}
+
+async function details(id) {
+  if (!movies.has(id)) movies.set(id,await api('movie/'+id));
+  return movies.get(id);
+}
+
+function poster(m, badge='') {
+  const fallback=artwork(m.id,'poster');
+  return `<div class="cover"><div class="fallback">${escapeHTML(m.title)}</div>
+    <img loading="lazy" alt="" src="${escapeHTML(m.poster || fallback)}" data-backup="${fallback}">
+    ${badge}</div>`;
+}
+
+document.addEventListener('error',event=>{
+  const img=event.target;
+  if (!(img instanceof HTMLImageElement)) return;
+  const backup=img.dataset.backup;
+  if (backup && img.src!==backup) img.src=backup;
+  else img.remove();
+},true);
+
+function cards(items) {
+  return items.map(m=>{
+    const now=m.date && m.date===listings?.today;
+    const label=m.date ? `<span class="badge ${now?'now':''}">${now?'Today':dateLabel(m.date)}</span>` : '';
+    const sub=m.genres?.split(' · ').slice(0,2).join(' · ') || m.year;
+    return `<a class="card" href="#/movie/${m.id}">${poster(m,label)}
+      <h3 title="${escapeHTML(m.title)}">${escapeHTML(m.title)}</h3><div class="sub">${escapeHTML(sub)}</div></a>`;
+  }).join('');
+}
+
+function arrows(type) {
+  return `<div class="arrows">
+    <button class="circle" data-${type}="-1" aria-label="Previous movies">${icon('left')}</button>
+    <button class="circle" data-${type}="1" aria-label="Next movies">${icon('right')}</button>
+  </div>`;
+}
+
+function shelf(title,items,tabs='') {
+  return `<section><div class="row"><h2>${title}</h2>${tabs}${items.length?arrows('scroll'):''}</div>
+    ${items.length ? `<div class="rail">${cards(items)}</div>` : `<div class="empty">${
+      listings.calendarUnavailable ? 'Release calendar unavailable.' : 'No releases scheduled for this period.'}</div>`}</section>`;
+}
+
+function releases() {
+  const tabs=`<div class="tabs"><button data-period="today" class="${todayOnly?'on':''}">Today</button>
+    <button data-period="week" class="${todayOnly?'':'on'}">This week</button></div>`;
+  const films=listings.week.filter(m=>!todayOnly || m.date===listings.today);
+  return shelf('New releases',films,tabs);
+}
+
+function updateArrows() {
+  document.querySelectorAll('.rail').forEach(rail=>{
+    const controls=rail.parentElement.querySelector('.arrows');
+    controls.hidden=rail.scrollWidth<=rail.clientWidth+1;
+    controls.style.display=controls.hidden?'none':'';
+    controls.firstElementChild.disabled=rail.scrollLeft<1;
+    controls.lastElementChild.disabled=rail.scrollLeft+rail.clientWidth>=rail.scrollWidth-1;
+  });
+}
+document.addEventListener('scroll',e=>{if(e.target.classList?.contains('rail'))updateArrows()},true);
+window.addEventListener('resize',updateArrows);
+
+function saveLabel(id) {
+  return saved[id] ? icon('check')+'In my list' : icon('plus')+'My list';
+}
+
+function saveButton(id) {
+  return `<button data-save="${id}" class="button ${saved[id]?'saved':''}" aria-pressed="${!!saved[id]}">${saveLabel(id)}</button>`;
+}
+
+function metadata(m) {
+  const genres=m.genres?.split(' · ').slice(0,3).join(' · ');
+  return `<div class="meta">
+    ${m.rating?`<span><b>IMDb</b> ${escapeHTML(m.rating)}</span>`:''}
+    ${[m.year,m.certificate,m.runtime].filter(Boolean).map(v=>`<span>${escapeHTML(v)}</span>`).join('')}
+    ${genres?`<span class="genre">${escapeHTML(genres)}</span>`:''}
+    </div>`;
+}
+
+function feature() {
+  const item=featured[slide];
+  const hero=$('.hero');
+  if(!item || !hero) return;
+  const label=item.date===listings.today?'Opening today':item.date?'This week in cinemas':'Box office spotlight';
+  hero.innerHTML=`<img class="backdrop" src="${artwork(item.id,'background')}" data-backup="${escapeHTML(item.poster)}" alt="">
+    <div class="copy"><div class="tag">${label}</div>
+    <h1>${escapeHTML(item.title)}</h1><div id="featureInfo">${metadata(item)}</div>
+    <div class="actions"><a class="button primary" href="#/movie/${item.id}">View details ${icon('arrow')}</a>
+    ${saveButton(item.id)}</div></div>
+    <div id="viewer"><div class="dotbar">${featured.map((m,i)=>
+      `<button data-slide="${i}" aria-label="${escapeHTML(m.title)}" class="${i===slide?'on':''}"></button>`).join('')}</div>
+    ${arrows('step')}</div>`;
+  const box=$('#featureInfo');
+  details(item.id).then(m=>{
+    if(box.isConnected) box.innerHTML=metadata(m)+`<p class="plot">${escapeHTML(m.plot)}</p>`;
+  }).catch(()=>{});
+}
+
+function discover() {
+  const {today,week,hits,soon,stale}=listings;
+  featured=[...week.filter(m=>m.date===today),...hits.slice(0,4)].slice(0,5);
+  if(!featured.length) featured=soon.slice(0,4);
+  if(slide>=featured.length) slide=0;
+  app.innerHTML=`${featured.length?'<div class="hero"></div>':''}
+    ${stale?'<p class="sub">Some listings could not refresh. Showing available data.</p>':''}
+    <div id="releases">${releases()}</div>
+    ${hits.length?shelf('Worldwide box office hits',hits):''}
+    ${soon.length?shelf('Coming soon',soon):''}
+    <footer><a class="text-link" href="https://www.boxofficemojo.com/calendar/" target="_blank" rel="noopener">US release calendar · Box Office Mojo by IMDbPro</a>
+    <span>Film data from IMDb and Cinemeta</span></footer>`;
+  feature();
+  updateArrows();
+}
+
+function empty(message,action='Discover movies') {
+  return `<div class="empty">${escapeHTML(message)}<a class="button" href="#/">${action}</a></div>`;
+}
+
+function moviePage(m) {
+  const credits=[['Director',m.director],['Starring',m.cast]].filter(pair=>pair[1]);
+  app.innerHTML=`<a class="back" href="#/" id="back">${icon('left')} Back</a>
+    <article class="detail">
+    <img class="backdrop" alt="" src="${artwork(m.id,'background')}">
+    ${poster(m)}<div class="copy">
+    <h1>${escapeHTML(m.title)}</h1>${metadata(m)}
+    <p class="plot">${escapeHTML(m.plot)}</p>
+    <div class="credits">${credits.map(([label,value])=>`<div><span>${label}</span>${escapeHTML(value)}</div>`).join('')}</div>
+    <div class="actions">${saveButton(m.id)}<a class="button" target="_blank" rel="noopener" href="${imdb(m.id)}">IMDb ${icon('external')}</a></div></div>
+    </article>
+    <div class="downloads">
+      <div><h3>Save to server</h3><div class="sub">MP4 with audio. Availability varies by title.</div></div>
+      <div class="actions"><select id="quality" aria-label="Video quality">
+      ${[480,720,1080,1600].map(q=>`<option value="${q}" ${q===720?'selected':''}>${q}p</option>`).join('')}</select>
+      <button class="button" data-start="${m.id}" data-sample="true">Sample</button>
+      <button class="button primary" data-start="${m.id}">${icon('down')} Download</button>
+      </div>
+    </div><div id="jobs" data-id="${m.id}"></div>`;
+  $('#back').onclick=e=>{if(history.state?.local){e.preventDefault();history.back()}};
+  $('#quality').onchange=renderJobs;
+  renderJobs();
+}
+
+function renderJobs() {
+  const counter=jobs.filter(j=>!['Failed','Ready'].includes(j.state)).length;
+  $('#active').textContent=counter || '';
+  const box=$('#jobs');
+  if(!box) return;
+  const visible=jobs.filter(j=>!box.dataset.id || j.id===box.dataset.id);
+  document.querySelectorAll('[data-start]').forEach(btn=>{
+    const job=visible.find(j=>j.sample===!!btn.dataset.sample && j.quality===Number($('#quality').value));
+    btn.disabled=!!job && job.state!=='Failed';
+  });
+  if(!visible.length){
+    box.innerHTML=box.dataset.id?'':empty('Your server has no downloads yet.');
+    return;
+  }
+  box.innerHTML=visible.map(j=>{
+    const ready=j.state==='Ready', failed=j.state==='Failed';
+    return `<div class="job">
+      <a href="#/movie/${j.id}">${poster(j)}</a>
+      <div class="info"><a class="text-link" href="#/movie/${j.id}"><h3>${escapeHTML(j.title)}</h3></a>
+        <div class="sub">${j.quality}p · ${j.sample?'sample':'MP4'} ·
+        <span class="${ready?'ready':failed?'error':''}">${j.state}</span>
+        ${ready?' · '+(j.bytes/1048576).toFixed(1)+' MB':j.state==='Downloading'?j.percent+'%':''}</div>
+        ${failed?`<div class="sub error">${escapeHTML(j.error)}</div>`:''}
+        ${!ready && !failed?`<progress max="100" value="${j.percent}"></progress>`:''}
+      </div><div class="actions">
+        ${ready?`<a class="button" download href="/video/${j.file}">${icon('down')} Save</a>
+          <button class="button primary" data-play="${j.file}">${icon('play')} Play</button>`:
+          failed?`<button class="button" data-retry="${j.file}">Retry</button>`:''}
+      </div></div>`;
+  }).join('');
+}
+
+async function refreshJobs() {
+  clearTimeout(timer);
+  try {
+    jobs=await api('downloads');
+    renderJobs();
+  } catch {
+    if($('#jobs')) $('#jobs').textContent='Unable to reach the server. Retrying…';
+  } finally {
+    timer=setTimeout(refreshJobs,jobs.some(j=>!['Ready','Failed'].includes(j.state))?2200:15000);
+  }
+}
+
+async function enqueue({id,quality,sample}) {
+  await api('download',{id,quality,sample});
+  toast('Added to downloads');
+  await refreshJobs();
+}
+
+const player=$('#player'), video=$('video');
+function play(file) {
+  const job=jobs.find(j=>j.file===file);
+  $('#playing').textContent=job.title+' · '+job.quality+'p';
+  const key='ftor.time.'+file;
+  video.onloadedmetadata=()=>{
+    const position=Number(localStorage.getItem(key));
+    if(position>0 && position<video.duration-3) video.currentTime=position;
+  };
+  video.ontimeupdate=()=>localStorage.setItem(key,Math.floor(video.currentTime));
+  video.onended=()=>localStorage.removeItem(key);
+  video.src='/video/'+file;
+  player.showModal();
+  video.play().catch(()=>{});
+}
+$('#close').onclick=()=>player.close();
+player.onclose=()=>{
+  video.pause();
+  video.ontimeupdate=null;
+  video.removeAttribute('src');
+  video.load();
+};
+
+async function route() {
+  const current=++revision;
+  if(player.open) player.close();
+  const [page,param]=location.hash ? location.hash.slice(2).split('/') : [''];
+  let q='';
+  if(page==='search'){
+    try {q=decodeURIComponent(param || '')} catch {q=param}
+  }
+  query.value=q;
+  window.scrollTo(0,0);
+  document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.hash==='#/'+page));
+  document.title='FTor • Movies';
+  app.innerHTML='<div class="loading">Loading movies…</div>';
+  try {
+    if(page==='movie' && /^tt[0-9]{7,10}$/.test(param)) {
+      const m=await details(param);
+      if(current!==revision) return;
+      document.title=m.title+' • FTor';
+      moviePage(m);
+      refreshJobs();
+    } else if(page==='list' || q) {
+      const list=q?await api('search?q='+encodeURIComponent(q)):Object.values(saved).reverse();
+      if(current!==revision) return;
+      app.innerHTML=`<h1 class="heading">${q?'Results for “'+escapeHTML(q)+'”':'My list'}</h1>`+
+        (list.length?`<div class="grid">${cards(list)}</div>`:
+          empty(q?'No movies found. Try another title or IMDb ID.':'Save films from a movie page to see them here.'));
+    } else if(page==='downloads') {
+      app.innerHTML='<h1 class="heading">Downloads</h1><div id="jobs"></div>';
+      renderJobs();
+      refreshJobs();
+    } else {
+      if(!listings || Date.now()-listings.loaded>900000){
+        listings=await api('home');
+        listings.loaded=Date.now();
+      }
+      if(current===revision)discover();
+    }
+  } catch(e) {
+    if(current===revision) app.innerHTML=`<div class="empty">${escapeHTML(e.message)}<button class="button" id="retry">Try again</button></div>`;
+  }
+}
+
+app.addEventListener('click',async e=>{
+  const b=e.target.closest('button');
+  if(!b)return;
+  const d=b.dataset;
+  try {
+    if(d.period){
+      todayOnly=d.period==='today';
+      $('#releases').innerHTML=releases();
+      updateArrows();
+    } else if(d.scroll) {
+      const rail=b.closest('section').querySelector('.rail');
+      rail.scrollBy({left:Number(d.scroll)*rail.clientWidth*.92,behavior:'smooth'});
+    } else if(d.step || d.slide!==undefined) {
+      slide=d.step?(slide+Number(d.step)+featured.length)%featured.length:Number(d.slide);
+      feature();
+    } else if(d.save) {
+      if(saved[d.save]) delete saved[d.save];
+      else saved[d.save]=movies.get(d.save) || featured.find(m=>m.id===d.save);
+      localStorage.setItem('ftor.list',JSON.stringify(saved));
+      b.innerHTML=saveLabel(d.save);
+      b.classList.toggle('saved',!!saved[d.save]);
+      b.setAttribute('aria-pressed',!!saved[d.save]);
+      toast(saved[d.save]?'Saved to My list':'Removed from My list');
+    } else if(d.start || d.retry) {
+      b.disabled=true;
+      await enqueue(d.retry?jobs.find(j=>j.file===d.retry):
+        {id:d.start,quality:Number($('#quality').value),sample:!!d.sample});
+    } else if(d.play)play(d.play);
+    else if(b.id==='retry')route();
+  } catch(err) {
+    b.disabled=false;
+    toast(err.message);
+  }
+});
+$('#search').onsubmit=e=>{
+  e.preventDefault();
+  const q=query.value.trim();
+  if(!q)return;
+  query.blur();
+  const next=/^tt\d{7,10}$/i.test(q)?'#/movie/'+q.toLowerCase():'#/search/'+encodeURIComponent(q);
+  if(location.hash===next) route();
+  else location.hash=next;
+};
+window.addEventListener('keydown',e=>{
+  if(e.key==='/' && e.target!==query && !player.open){e.preventDefault();query.focus()}
+});
+window.addEventListener('hashchange',e=>{
+  if(!e.oldURL.endsWith(location.hash) && history.state===null)history.replaceState({local:true},'');
+  route();
+});
+route();
+refreshJobs();
