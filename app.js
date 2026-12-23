@@ -6,7 +6,8 @@ const icons = {
   plus:'M12 5v14M5 12h14', check:'m5 12 4 4 10-10', left:'m15 6-6 6 6 6',
   right:'m9 6 6 6-6 6', down:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   play:'M6 4v16l13-8Z', arrow:'M4 12h16m-6-6 6 6-6 6',
-  external:'M14 4h6v6m0-6L10 14m-1-9H4v15h15v-5'
+  external:'M14 4h6v6m0-6L10 14m-1-9H4v15h15v-5',
+  trash:'M3 6h18m-2 0v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6m3 0V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2m-6 5v6m4-6v6'
 };
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[name]}"/></svg>`;
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g,c=>(
@@ -24,12 +25,12 @@ function toast(message) {
   toastTimer=setTimeout(()=>$('#toast').textContent='',3200);
 }
 
-async function api(path, body) {
-  const response=await fetch('/api/'+path, body ? {
-    method:'POST', headers:{'Content-Type':'application/json','X-FTor':'1'}, body:JSON.stringify(body)
-  } : {cache:'no-store'});
+async function api(path, body, method=body?'POST':'GET') {
+  const response=await fetch('/api/'+path, method==='GET' ? {cache:'no-store'} : {
+    method, headers:{'Content-Type':'application/json','X-FTor':'1'}, body:body && JSON.stringify(body)
+  });
   if (!response.ok) throw new Error((await response.text()).slice(0,160) || 'Server unavailable.');
-  if (!body) return response.json();
+  if (method==='GET') return response.json();
 }
 
 async function details(id) {
@@ -199,9 +200,10 @@ function renderJobs() {
         ${failed?`<div class="sub error">${escapeHTML(j.error)}</div>`:''}
         ${!ready && !failed?`<progress max="100" value="${j.percent}"></progress>`:''}
       </div><div class="actions">
-        ${ready?`<a class="button" download href="/video/${j.file}">${icon('down')} Save</a>
-          <button class="button primary" data-play="${j.file}">${icon('play')} Play</button>`:
+        ${ready?`<button class="button primary" data-play="${j.file}">${icon('play')} Play</button>`:
           failed?`<button class="button" data-retry="${j.file}">Retry</button>`:''}
+        ${ready || failed?`<button class="button square" data-remove="${j.file}" title="Delete"
+          aria-label="Delete ${escapeHTML(j.title)} ${j.quality}p${j.sample?' sample':''}">${icon('trash')}</button>`:''}
       </div></div>`;
   }).join('');
 }
@@ -221,6 +223,16 @@ async function refreshJobs() {
 async function enqueue({id,quality,sample}) {
   await api('download',{id,quality,sample});
   toast('Added to downloads');
+  await refreshJobs();
+}
+
+async function removeJob(file) {
+  const {title,quality,sample,bytes}=jobs.find(j=>j.file===file);
+  const size=bytes?`, ${(bytes/1048576).toFixed(1)} MB`:'';
+  if(!confirm(`Delete “${title}” (${quality}p${sample?' sample':''}${size}) from the server? This cannot be undone.`)) return;
+  await api('download/'+file,undefined,'DELETE');
+  localStorage.removeItem('ftor.time.'+file);
+  toast('Deleted from the server');
   await refreshJobs();
 }
 
@@ -316,6 +328,8 @@ app.addEventListener('click',async e=>{
       b.disabled=true;
       await enqueue(d.retry?jobs.find(j=>j.file===d.retry):
         {id:d.start,quality:Number($('#quality').value),sample:!!d.sample});
+    } else if(d.remove) {
+      await removeJob(d.remove);
     } else if(d.play)play(d.play);
     else if(b.id==='retry')route();
   } catch(err) {

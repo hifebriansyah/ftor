@@ -5,7 +5,7 @@ use axum::{
     Router,
     http::StatusCode,
     response::Html,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use std::env;
 use tokio::{fs, net::TcpListener};
@@ -37,6 +37,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/search", get(catalogue::search))
         .route("/api/downloads", get(media::list))
         .route("/api/download", post(media::enqueue))
+        .route("/api/download/{file}", delete(media::remove))
         .route("/video/{file}", get(media::video));
     let addr = env::var("FTOR_ADDR").unwrap_or_else(|_| "127.0.0.1:3005".into());
     let listener = TcpListener::bind(&addr).await?;

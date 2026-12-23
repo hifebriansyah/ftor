@@ -48,6 +48,7 @@ small{font-size:12px}
 .button.primary{color:white;background:var(--violet);border-color:transparent}
 .button.primary:hover{background:#9671ff}
 .button.saved{color:#d8caff}
+.button.square{width:44px;padding:0;color:#ffaca7}
 #viewer{position:absolute;bottom:26px;right:32px;display:flex;align-items:center;gap:22px}
 .dotbar{gap:6px}
 .dotbar button{background:#ffffff66;width:7px;height:7px;border-radius:12px}
@@ -115,7 +116,7 @@ footer{display:flex;gap:18px;flex-wrap:wrap;margin:44px 0 0;color:var(--muted);f
  .rail,.grid{--columns:3}.hero,.detail{border-radius:16px;margin-top:12px}.hero{align-items:flex-end;min-height:425px;padding:122px 21px 24px}
  .hero .copy{width:100%}.hero:before{background:linear-gradient(0deg,#0d0c14 2%,#0a0a13c4 43%,#0d0e1322 100%)}
  .hero .plot{font-size:14px}.hero h1{font-size:37px}.hero .actions{margin-top:18px}#viewer{top:14px;right:14px;bottom:auto}
- .button{height:40px;padding:0 12px;font-size:13px}.row{gap:9px}h2{font-size:21px}.tabs button{padding:5px 9px;font-size:12px}
+ .button{height:40px;padding:0 12px;font-size:13px}.button.square{width:40px;padding:0}.row{gap:9px}h2{font-size:21px}.tabs button{padding:5px 9px;font-size:12px}
  section{margin-top:23px}section>.row{margin-bottom:13px}.detail{padding:95px 20px 22px}.detail:before{background:linear-gradient(#09081166,#090811e8 50%)}.detail .cover{display:none}
  .meta{font-size:13px}.plot{font-size:14px}.back{margin:14px 0 0}.downloads{padding:18px}.job{gap:10px;flex-wrap:wrap}.job .actions{margin-left:auto}
  .badge{font-size:11px;bottom:7px;left:7px}.card h3{font-size:14px}.job .info{min-width:160px}

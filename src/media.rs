@@ -141,10 +141,8 @@ async fn job(settings: Selection, bytes: u64) -> Job {
     }
 }
 
-pub async fn enqueue(
-    headers: HeaderMap,
-    Json(settings): Json<Selection>,
-) -> Result<StatusCode, ApiError> {
+/// Accept changes only from FTor's own page, not from other websites.
+fn check_origin(headers: &HeaderMap) -> Result<(), ApiError> {
     if !headers.contains_key("x-ftor")
         || headers.get("origin").is_some_and(|o| {
             headers
@@ -154,6 +152,14 @@ pub async fn enqueue(
     {
         return Err((StatusCode::FORBIDDEN, "Invalid origin."));
     }
+    Ok(())
+}
+
+pub async fn enqueue(
+    headers: HeaderMap,
+    Json(settings): Json<Selection>,
+) -> Result<StatusCode, ApiError> {
+    check_origin(&headers)?;
     if !settings.valid() {
         return Err(INVALID);
     }
@@ -177,6 +183,32 @@ pub async fn enqueue(
     jobs.insert(file.clone(), task);
     tokio::spawn(run(settings, file));
     Ok(StatusCode::ACCEPTED)
+}
+
+pub async fn remove(headers: HeaderMap, Path(file): Path<String>) -> Result<StatusCode, ApiError> {
+    check_origin(&headers)?;
+    let mut jobs = JOBS.lock().await;
+    // Only names of known jobs reach the file system.
+    let job = jobs
+        .get(&file)
+        .ok_or((StatusCode::NOT_FOUND, "This video is not in Downloads."))?;
+    if !matches!(job.state, "Ready" | "Failed") {
+        return Err((StatusCode::CONFLICT, "Wait for this download to finish."));
+    }
+    // vidcore.py keeps the segments of an interrupted download in the partial file.
+    for path in [format!("media/{file}"), format!("media/.{file}.av.part")] {
+        if let Err(error) = fs::remove_file(&path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("Cannot delete {path}: {error}");
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unable to delete this video.",
+            ));
+        }
+    }
+    jobs.remove(&file);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn list() -> Json<Vec<Job>> {
@@ -242,6 +274,38 @@ mod tests {
             .iter()
             .all(|id| !valid_id(id))
         );
+    }
+
+    #[tokio::test]
+    async fn deletes_only_known_and_idle_jobs_from_the_own_page() {
+        let settings = Selection {
+            id: "tt0000001".into(),
+            quality: 480,
+            sample: true,
+        };
+        let file = settings.filename();
+        let queued = job(settings, 0).await;
+        JOBS.lock().await.insert(file.clone(), queued);
+        let status = async |headers: &HeaderMap, name: &str| match remove(
+            headers.clone(),
+            Path(name.to_owned()),
+        )
+        .await
+        {
+            Ok(status) | Err((status, _)) => status,
+        };
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(status(&headers, &file).await, StatusCode::FORBIDDEN);
+        headers.insert("x-ftor", "1".parse().unwrap());
+        assert_eq!(status(&headers, &file).await, StatusCode::CONFLICT);
+        assert_eq!(
+            status(&headers, "../Cargo.toml").await,
+            StatusCode::NOT_FOUND
+        );
+        JOBS.lock().await.get_mut(&file).unwrap().state = "Failed";
+        assert_eq!(status(&headers, &file).await, StatusCode::NO_CONTENT);
+        assert_eq!(status(&headers, &file).await, StatusCode::NOT_FOUND);
     }
 
     #[test]
