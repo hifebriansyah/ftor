@@ -23,7 +23,7 @@ check_queue() {
     local busy
     busy=$(curl -fsS -m 10 "$URL/api/downloads" | python3 -c '
 import json, sys
-print(sum(j["state"] not in ("Ready", "Failed") for j in json.load(sys.stdin)))') ||
+print(sum(j["state"] not in ("Ready", "Failed", "Paused") for j in json.load(sys.stdin)))') ||
         die "cannot read the download queue. Use --force to deploy anyway."
     (( busy == 0 )) || die "$busy download(s) still running. Wait, or use --force."
 }

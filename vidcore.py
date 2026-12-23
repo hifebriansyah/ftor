@@ -147,13 +147,13 @@ def resume(stream, initial):
 class LivePlaylist:
     """An HLS playlist of the finished segments, to watch the partial file while it grows."""
 
-    def __init__(self, path, init_size, durations):
+    def __init__(self, path, init_size, durations, total):
         self.file = path.open("w")
         self.durations = iter(durations)
         self.offset = init_size
         self.file.write("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:EVENT\n"
                         f"#EXT-X-TARGETDURATION:{math.ceil(max(durations))}\n"
-                        "#EXT-X-START:TIME-OFFSET=0\n"
+                        f"#EXT-X-START:TIME-OFFSET=0\n# {total} segments\n"
                         f'#EXT-X-MAP:URI="video.mp4",BYTERANGE="{init_size}@0"\n')
 
     def add(self, size):
@@ -198,7 +198,7 @@ def download(url, height, output, sample):
             segments = segments[:2]
 
         with (partial.open("a+b") as stream, ThreadPoolExecutor(WORKERS) as pool,
-              LivePlaylist(live, len(initial), durations) as finished):
+              LivePlaylist(live, len(initial), durations, len(segments)) as finished):
             sizes = resume(stream, initial)
             done = len(sizes)
             if done > len(segments):

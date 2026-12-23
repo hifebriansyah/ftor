@@ -5,7 +5,7 @@ const query = $('#query');
 const icons = {
   plus:'M12 5v14M5 12h14', check:'m5 12 4 4 10-10', left:'m15 6-6 6 6 6',
   right:'m9 6 6 6-6 6', down:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
-  play:'M6 4v16l13-8Z', arrow:'M4 12h16m-6-6 6 6-6 6',
+  play:'M6 4v16l13-8Z', pause:'M6 4h4v16H6zm8 0h4v16h-4z', arrow:'M4 12h16m-6-6 6 6-6 6',
   external:'M14 4h6v6m0-6L10 14m-1-9H4v15h15v-5',
   trash:'M3 6h18m-2 0v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6m3 0V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2m-6 5v6m4-6v6'
 };
@@ -15,6 +15,7 @@ const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g,c=>(
 const dateLabel = day => new Date(day+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
 const megabytes = bytes => (bytes/1048576).toFixed(1)+' MB';
 const speedLabel = bytes => bytes>=1048576 ? megabytes(bytes)+'/s' : (bytes/1024).toFixed(0)+' KB/s';
+const idle = job => ['Ready','Failed','Paused'].includes(job.state);
 const imdb = id => 'https://www.imdb.com/title/'+id+'/';
 const artwork = (id, type) => `https://images.metahub.space/${type}/${type==='poster'?'small':'medium'}/${id}/img`;
 const saved = JSON.parse(localStorage.getItem('ftor.list') || '{}');
@@ -178,7 +179,7 @@ function moviePage(m) {
 }
 
 function renderJobs() {
-  const counter=jobs.filter(j=>!['Failed','Ready'].includes(j.state)).length;
+  const counter=jobs.filter(j=>!idle(j)).length;
   $('#active').textContent=counter || '';
   const box=$('#jobs');
   if(!box) return;
@@ -192,20 +193,23 @@ function renderJobs() {
     return;
   }
   box.innerHTML=visible.map(j=>{
-    const ready=j.state==='Ready', failed=j.state==='Failed';
+    const ready=j.state==='Ready', failed=j.state==='Failed', paused=j.state==='Paused';
     return `<div class="job">
       <a href="#/movie/${j.id}">${poster(j)}</a>
       <div class="info"><a class="text-link" href="#/movie/${j.id}"><h3>${escapeHTML(j.title)}</h3></a>
         <div class="sub">${j.quality}p · ${j.sample?'sample':'MP4'} ·
         <span class="${ready?'ready':failed?'error':''}">${j.state}</span>
-        ${ready?' · '+megabytes(j.bytes):j.state==='Downloading'?
-          [j.percent+'%',megabytes(j.bytes),j.speed && speedLabel(j.speed)].filter(Boolean).join(' · '):''}</div>
+        ${ready?' · '+megabytes(j.bytes):paused || j.state==='Downloading'?
+          [j.percent && j.percent+'%',j.bytes && megabytes(j.bytes),j.speed && speedLabel(j.speed)].filter(Boolean).join(' · '):''}</div>
         ${failed?`<div class="sub error">${escapeHTML(j.error)}</div>`:''}
         ${!ready && !failed?`<progress max="100" value="${j.percent}"></progress>`:''}
       </div><div class="actions">
         ${ready || playsEarly(j)?`<button class="button primary" data-play="${j.file}">${icon('play')} Play</button>`:
-          failed?`<button class="button" data-retry="${j.file}">Retry</button>`:''}
-        ${ready || failed?`<button class="button square" data-remove="${j.file}" title="Delete"
+          ''}
+        ${failed || paused?`<button class="button" data-retry="${j.file}">${paused?icon('down')+' Resume':'Retry'}</button>`:''}
+        ${['Queued','Preparing','Downloading'].includes(j.state)?
+          `<button class="button" data-pause="${j.file}">${icon('pause')} Pause</button>`:''}
+        ${idle(j)?`<button class="button square" data-remove="${j.file}" title="Delete"
           aria-label="Delete ${escapeHTML(j.title)} ${j.quality}p${j.sample?' sample':''}">${icon('trash')}</button>`:''}
       </div></div>`;
   }).join('');
@@ -220,13 +224,19 @@ async function refreshJobs() {
   } catch {
     if($('#jobs')) $('#jobs').textContent='Unable to reach the server. Retrying…';
   } finally {
-    timer=setTimeout(refreshJobs,jobs.some(j=>!['Ready','Failed'].includes(j.state))?2200:15000);
+    timer=setTimeout(refreshJobs,jobs.some(j=>!idle(j))?2200:15000);
   }
 }
 
-async function enqueue({id,quality,sample}) {
+async function enqueue({id,quality,sample,state}) {
   await api('download',{id,quality,sample});
-  toast('Added to downloads');
+  toast(state==='Paused'?'Resuming download':'Added to downloads');
+  await refreshJobs();
+}
+
+async function pauseJob(file) {
+  await api(`download/${file}/pause`,{});
+  toast('Download paused');
   await refreshJobs();
 }
 
@@ -241,7 +251,8 @@ async function removeJob(file) {
 }
 
 const player=$('#player'), video=$('video');
-const playsEarly = job => ['Downloading','Finalising'].includes(job.state);
+// Finished segments can be watched, whether or not more are coming.
+const playsEarly = job => job.state!=='Ready' && job.percent>0;
 let playing, hls;  // playing: {file, live}, live while watching an unfinished download
 
 function loadHls() {
@@ -263,8 +274,8 @@ function detach() {
 }
 
 function playingLabel(job) {
-  $('#playing').textContent=[job.title,job.quality+'p',playing.live && (playsEarly(job)?
-    'Downloading '+job.percent+'%':job.state==='Failed' && 'Download stopped')].filter(Boolean).join(' · ');
+  const progress={Failed:'Download stopped at',Paused:'Download paused at'}[job.state] || 'Downloading';
+  $('#playing').textContent=[job.title,job.quality+'p',playing.live && `${progress} ${job.percent}%`].filter(Boolean).join(' · ');
 }
 
 function open(file,live,start,paused) {
@@ -377,6 +388,9 @@ app.addEventListener('click',async e=>{
       b.disabled=true;
       await enqueue(d.retry?jobs.find(j=>j.file===d.retry):
         {id:d.start,quality:Number($('#quality').value),sample:!!d.sample});
+    } else if(d.pause) {
+      b.disabled=true;
+      await pauseJob(d.pause);
     } else if(d.remove) {
       await removeJob(d.remove);
     } else if(d.play) await play(d.play);

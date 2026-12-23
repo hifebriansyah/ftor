@@ -47,6 +47,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/downloads", get(media::list))
         .route("/api/download", post(media::enqueue))
         .route("/api/download/{file}", delete(media::remove))
+        .route("/api/download/{file}/pause", post(media::pause))
         .route("/video/{file}", get(media::video))
         .route("/live/{file}/{part}", get(media::live));
     let addr = env::var("FTOR_ADDR").unwrap_or_else(|_| "127.0.0.1:3005".into());

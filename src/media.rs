@@ -17,6 +17,7 @@ use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
     sync::{Mutex, Semaphore},
+    task::AbortHandle,
 };
 use tower_http::services::ServeFile;
 
@@ -60,6 +61,25 @@ pub struct Job {
     bytes: u64,
     /// Bytes per second, 0 when nothing is being downloaded.
     speed: u64,
+    /// Stops the download. Its worker process is killed with it.
+    #[serde(skip)]
+    task: Option<AbortHandle>,
+}
+
+impl Job {
+    /// Neither waiting for the worker nor using it.
+    fn idle(&self) -> bool {
+        matches!(self.state, "Ready" | "Failed" | "Paused")
+    }
+}
+
+/// Update a running job, unless it was paused in the meantime.
+async fn update(file: &str, change: impl FnOnce(&mut Job)) {
+    if let Some(job) = JOBS.lock().await.get_mut(file)
+        && !job.idle()
+    {
+        change(job);
+    }
 }
 
 /// Read the percentage and file size from "720p video: 17/100 segments 52428800 bytes".
@@ -80,9 +100,21 @@ fn playlist(file: &str) -> String {
     format!("media/.{file}.m3u8")
 }
 
+/// The percentage of segments in a playlist, which notes the total as "# 1415 segments".
+fn listed(playlist: &str) -> u32 {
+    let total = playlist
+        .lines()
+        .find_map(|line| line.strip_prefix("# ")?.strip_suffix(" segments"))
+        .and_then(|total| total.parse::<usize>().ok());
+    let done = playlist.matches("#EXTINF").count();
+    total
+        .and_then(|total| (done * 100).checked_div(total))
+        .unwrap_or_default() as u32
+}
+
 async fn run(settings: Selection, file: String) {
     let _permit = WORKER.acquire().await.unwrap();
-    JOBS.lock().await.get_mut(&file).unwrap().state = "Preparing";
+    update(&file, |job| job.state = "Preparing").await;
     let mut command = Command::new("python");
     command.args([
         "-u",
@@ -104,23 +136,26 @@ async fn run(settings: Selection, file: String) {
         while let Ok(Some(bytes)) = lines.next_segment().await {
             let line = String::from_utf8_lossy(&bytes);
             if let Some((percent, bytes)) = progress(&line) {
-                let mut jobs = JOBS.lock().await;
-                let job = jobs.get_mut(&file).unwrap();
-                job.percent = percent;
-                job.bytes = bytes;
                 // Segments arrive in bursts, so average over a few seconds. The first
                 // line only sets the starting point: a resumed file is not new data.
                 let (since, before) = *measured.get_or_insert((Instant::now(), bytes));
+                let mut speed = None;
                 if since.elapsed() >= Duration::from_secs(2) {
-                    job.speed = (bytes.saturating_sub(before) as f64
-                        / since.elapsed().as_secs_f64()) as u64;
+                    let new = bytes.saturating_sub(before) as f64;
+                    speed = Some((new / since.elapsed().as_secs_f64()) as u64);
                     measured = Some((Instant::now(), bytes));
                 }
-                job.state = "Downloading";
-                if percent == 100 {
-                    job.state = "Finalising";
-                    job.speed = 0;
-                }
+                update(&file, |job| {
+                    job.percent = percent;
+                    job.bytes = bytes;
+                    job.speed = speed.unwrap_or(job.speed);
+                    job.state = "Downloading";
+                    if percent == 100 {
+                        job.state = "Finalising";
+                        job.speed = 0;
+                    }
+                })
+                .await;
             }
             if let Some(error) = line.lines().find(|l| l.starts_with("Error: Cannot find")) {
                 failure = error.chars().take(120).collect();
@@ -129,22 +164,24 @@ async fn run(settings: Selection, file: String) {
         if child.wait().await.is_ok_and(|s| s.success())
             && let Ok(data) = fs::metadata(format!("media/{file}")).await
         {
-            let mut jobs = JOBS.lock().await;
-            let job = jobs.get_mut(&file).unwrap();
-            job.state = "Ready";
-            job.percent = 100;
-            job.bytes = data.len();
+            update(&file, |job| {
+                job.state = "Ready";
+                job.percent = 100;
+                job.bytes = data.len();
+            })
+            .await;
             return;
         }
     }
-    let mut jobs = JOBS.lock().await;
-    let job = jobs.get_mut(&file).unwrap();
-    job.state = "Failed";
-    job.speed = 0;
-    job.error = failure;
+    update(&file, |job| {
+        job.state = "Failed";
+        job.speed = 0;
+        job.error = failure;
+    })
+    .await;
 }
 
-async fn job(settings: Selection, bytes: u64) -> Job {
+async fn job(settings: Selection, state: &'static str, percent: u32, bytes: u64) -> Job {
     let file = settings.filename();
     let info: Movie = serde_json::from_slice(
         &fs::read(format!("cache/{}.json", settings.id))
@@ -161,11 +198,12 @@ async fn job(settings: Selection, bytes: u64) -> Job {
         poster: info.poster,
         selection: settings,
         file,
-        state: if bytes > 0 { "Ready" } else { "Queued" },
-        percent: if bytes > 0 { 100 } else { 0 },
+        state,
+        percent,
         error: String::new(),
         bytes,
         speed: 0,
+        task: None,
     }
 }
 
@@ -192,25 +230,43 @@ pub async fn enqueue(
         return Err(INVALID);
     }
     let file = settings.filename();
-    let task = job(settings.clone(), 0).await;
+    let mut task = job(settings.clone(), "Queued", 0, 0).await;
     let mut jobs = JOBS.lock().await;
-    if jobs.get(&file).is_some_and(|j| j.state != "Failed") {
-        return Err((StatusCode::CONFLICT, "This video is already in Downloads."));
+    if let Some(old) = jobs.get(&file) {
+        if !matches!(old.state, "Failed" | "Paused") {
+            return Err((StatusCode::CONFLICT, "This video is already in Downloads."));
+        }
+        // The worker continues from here.
+        (task.percent, task.bytes) = (old.percent, old.bytes);
     }
-    if jobs
-        .values()
-        .filter(|j| !matches!(j.state, "Ready" | "Failed"))
-        .count()
-        >= 6
-    {
+    if jobs.values().filter(|j| !j.idle()).count() >= 6 {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
             "The queue is full. Try again later.",
         ));
     }
-    jobs.insert(file.clone(), task);
-    tokio::spawn(run(settings, file));
+    // The new task waits for the lock held here, so it finds its job.
+    task.task = Some(tokio::spawn(run(settings, file.clone())).abort_handle());
+    jobs.insert(file, task);
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Stop a download but keep its finished segments. Queue it again to resume.
+pub async fn pause(headers: HeaderMap, Path(file): Path<String>) -> Result<StatusCode, ApiError> {
+    check_origin(&headers)?;
+    let mut jobs = JOBS.lock().await;
+    let job = jobs
+        .get_mut(&file)
+        .ok_or((StatusCode::NOT_FOUND, "This video is not in Downloads."))?;
+    if !matches!(job.state, "Queued" | "Preparing" | "Downloading") {
+        return Err((StatusCode::CONFLICT, "This video is not downloading."));
+    }
+    if let Some(task) = job.task.take() {
+        task.abort();
+    }
+    job.state = "Paused";
+    job.speed = 0;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn remove(headers: HeaderMap, Path(file): Path<String>) -> Result<StatusCode, ApiError> {
@@ -220,8 +276,8 @@ pub async fn remove(headers: HeaderMap, Path(file): Path<String>) -> Result<Stat
     let job = jobs
         .get(&file)
         .ok_or((StatusCode::NOT_FOUND, "This video is not in Downloads."))?;
-    if !matches!(job.state, "Ready" | "Failed") {
-        return Err((StatusCode::CONFLICT, "Wait for this download to finish."));
+    if !job.idle() {
+        return Err((StatusCode::CONFLICT, "Pause this download first."));
     }
     for path in [format!("media/{file}"), partial(&file), playlist(&file)] {
         if let Err(error) = fs::remove_file(&path).await
@@ -245,7 +301,12 @@ pub async fn list() -> Json<Vec<Job>> {
 pub async fn restore() -> std::io::Result<()> {
     let mut dir = fs::read_dir("media").await?;
     while let Some(entry) = dir.next_entry().await? {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let entry_name = entry.file_name().to_string_lossy().into_owned();
+        // A partial file is a download that was paused, or cut off by a restart.
+        let unfinished = entry_name
+            .strip_prefix('.')
+            .and_then(|name| name.strip_suffix(".av.part"));
+        let name = unfinished.unwrap_or(&entry_name).to_owned();
         let Some((id, rest)) = name.split_once('-') else {
             continue;
         };
@@ -262,7 +323,16 @@ pub async fn restore() -> std::io::Result<()> {
         }
         let size = entry.metadata().await?.len();
         if size > 0 {
-            let item = job(settings, size).await;
+            let item = if unfinished.is_none() {
+                job(settings, "Ready", 100, size).await
+            } else if fs::try_exists(format!("media/{name}")).await? {
+                continue;
+            } else {
+                let list = fs::read_to_string(playlist(&name))
+                    .await
+                    .unwrap_or_default();
+                job(settings, "Paused", listed(&list), size).await
+            };
             JOBS.lock().await.insert(name, item);
         }
     }
@@ -338,7 +408,7 @@ mod tests {
             sample: true,
         };
         let file = settings.filename();
-        let queued = job(settings, 0).await;
+        let queued = job(settings, "Queued", 0, 0).await;
         JOBS.lock().await.insert(file.clone(), queued);
         let status = async |headers: &HeaderMap, name: &str| match remove(
             headers.clone(),
@@ -357,9 +427,26 @@ mod tests {
             status(&headers, "../Cargo.toml").await,
             StatusCode::NOT_FOUND
         );
-        JOBS.lock().await.get_mut(&file).unwrap().state = "Failed";
+        let stop = async || match pause(headers.clone(), Path(file.clone())).await {
+            Ok(status) | Err((status, _)) => status,
+        };
+        assert_eq!(stop().await, StatusCode::NO_CONTENT);
+        assert_eq!(stop().await, StatusCode::CONFLICT);
+        // A last line from the stopped worker must not start the job again.
+        update(&file, |job| job.state = "Downloading").await;
+        assert_eq!(JOBS.lock().await[&file].state, "Paused");
         assert_eq!(status(&headers, &file).await, StatusCode::NO_CONTENT);
         assert_eq!(status(&headers, &file).await, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn percentage_of_an_unfinished_download_comes_from_its_playlist() {
+        assert_eq!(
+            listed("#EXTM3U\n# 8 segments\n#EXTINF:6,\n#EXTINF:6,\n"),
+            25
+        );
+        assert_eq!(listed("#EXTM3U\n#EXTINF:6,\n"), 0);
+        assert_eq!(listed(""), 0);
     }
 
     #[test]

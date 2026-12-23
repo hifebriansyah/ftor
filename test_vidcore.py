@@ -80,7 +80,7 @@ sd/index.m3u8?s=abc
             self.assertEqual([p.name for p in Path(folder).iterdir()], ["movie.mp4"])
         self.assertIn(f"\r720p video: 2/2 segments {4 + 2 * size} bytes", log.getvalue())
         self.assertEqual(playlists[0].splitlines()[3:], [
-            "#EXT-X-TARGETDURATION:7", "#EXT-X-START:TIME-OFFSET=0",
+            "#EXT-X-TARGETDURATION:7", "#EXT-X-START:TIME-OFFSET=0", "# 2 segments",
             '#EXT-X-MAP:URI="video.mp4",BYTERANGE="4@0"',
             "#EXTINF:6.500000,", f"#EXT-X-BYTERANGE:{size}@4", "video.mp4",
             "#EXTINF:2.000000,", f"#EXT-X-BYTERANGE:{size}@{4 + size}", "video.mp4", "#EXT-X-ENDLIST",
