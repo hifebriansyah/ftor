@@ -1,9 +1,11 @@
 import unittest
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from vidcore import box, discover, main, require_clear_tracks, resume, select_variant
+from vidcore import box, discover, download, main, require_clear_tracks, resume, select_variant
 
 
 class VidcoreTests(unittest.TestCase):
@@ -51,6 +53,24 @@ sd/index.m3u8?s=abc
                 done = resume(stream, init)
                 self.assertEqual((done, stream.getvalue(), stream.tell()),
                                  (1, init + segment, len(init + segment)))
+
+    def test_progress_reports_segments_and_file_size(self):
+        """FTor reads these lines to show the percentage, size and speed."""
+        init, segment = b"init", box(b"moof", b"info") + box(b"mdat", b"frame")
+        responses = {
+            "https://x/master": b"#EXT-X-STREAM-INF:RESOLUTION=1280x720\nlow\n",
+            "https://x/low": b'#EXT-X-MAP:URI="init"\na\nb\n#EXT-X-ENDLIST',
+            "https://x/init": init, "https://x/a": segment, "https://x/b": segment,
+        }
+        with (TemporaryDirectory() as folder, redirect_stderr(StringIO()) as log,
+              patch("vidcore.discover", return_value=("https://x/master", {})),
+              patch("vidcore.fetch", side_effect=lambda http, url: responses[url]),
+              patch("vidcore.require_clear_tracks"),
+              patch("vidcore.subprocess.run", side_effect=lambda args, check: args[-1].touch())):
+            download("page", 720, Path(folder) / "movie.mp4", False)
+        size = len(init) + len(segment)
+        self.assertIn(f"\r720p video: 1/2 segments {size} bytes"
+                      f"\r720p video: 2/2 segments {size + len(segment)} bytes", log.getvalue())
 
     def test_resume_refuses_unrelated_file(self):
         with self.assertRaises(ValueError):

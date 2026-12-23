@@ -6,7 +6,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, process::Stdio, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    process::Stdio,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 use tokio::{
     fs,
     io::{AsyncBufReadExt, BufReader},
@@ -51,17 +56,18 @@ pub struct Job {
     error: String,
     title: String,
     poster: String,
+    /// Size on disk, still growing during a download.
     bytes: u64,
+    /// Bytes per second, 0 when nothing is being downloaded.
+    speed: u64,
 }
 
-fn progress(line: &str) -> Option<u32> {
-    let (n, total) = line
-        .split_once("video: ")?
-        .1
-        .split_whitespace()
-        .next()?
-        .split_once('/')?;
-    (n.parse::<u32>().ok()?.checked_mul(100)?).checked_div(total.parse().ok()?)
+/// Read the percentage and file size from "720p video: 17/100 segments 52428800 bytes".
+fn progress(line: &str) -> Option<(u32, u64)> {
+    let mut words = line.split_once("video: ")?.1.split_whitespace();
+    let (n, total) = words.next()?.split_once('/')?;
+    let percent = (n.parse::<u32>().ok()?.checked_mul(100)?).checked_div(total.parse().ok()?)?;
+    Some((percent, words.nth(1)?.parse().ok()?))
 }
 
 async fn run(settings: Selection, file: String) {
@@ -84,17 +90,27 @@ async fn run(settings: Selection, file: String) {
     if let Ok(mut child) = command.stderr(Stdio::piped()).kill_on_drop(true).spawn() {
         let mut lines = BufReader::new(child.stderr.take().unwrap()).split(b'\r');
         failure = "Video unavailable. Retry to resume any completed segments.".to_owned();
+        let mut measured: Option<(Instant, u64)> = None;
         while let Ok(Some(bytes)) = lines.next_segment().await {
             let line = String::from_utf8_lossy(&bytes);
-            if let Some(percent) = progress(&line) {
+            if let Some((percent, bytes)) = progress(&line) {
                 let mut jobs = JOBS.lock().await;
                 let job = jobs.get_mut(&file).unwrap();
                 job.percent = percent;
-                job.state = if percent == 100 {
-                    "Finalising"
-                } else {
-                    "Downloading"
-                };
+                job.bytes = bytes;
+                // Segments arrive in bursts, so average over a few seconds. The first
+                // line only sets the starting point: a resumed file is not new data.
+                let (since, before) = *measured.get_or_insert((Instant::now(), bytes));
+                if since.elapsed() >= Duration::from_secs(2) {
+                    job.speed = (bytes.saturating_sub(before) as f64
+                        / since.elapsed().as_secs_f64()) as u64;
+                    measured = Some((Instant::now(), bytes));
+                }
+                job.state = "Downloading";
+                if percent == 100 {
+                    job.state = "Finalising";
+                    job.speed = 0;
+                }
             }
             if let Some(error) = line.lines().find(|l| l.starts_with("Error: Cannot find")) {
                 failure = error.chars().take(120).collect();
@@ -114,6 +130,7 @@ async fn run(settings: Selection, file: String) {
     let mut jobs = JOBS.lock().await;
     let job = jobs.get_mut(&file).unwrap();
     job.state = "Failed";
+    job.speed = 0;
     job.error = failure;
 }
 
@@ -138,6 +155,7 @@ async fn job(settings: Selection, bytes: u64) -> Job {
         percent: if bytes > 0 { 100 } else { 0 },
         error: String::new(),
         bytes,
+        speed: 0,
     }
 }
 
@@ -310,6 +328,10 @@ mod tests {
 
     #[test]
     fn progress_comes_from_completed_segments() {
-        assert_eq!(progress("720p video: 17/100 segments"), Some(17));
+        assert_eq!(
+            progress("720p video: 17/100 segments 52428800 bytes"),
+            Some((17, 52_428_800))
+        );
+        assert_eq!(progress("Saved video with audio to media/x.mp4"), None);
     }
 }

@@ -14,7 +14,7 @@ My list and playback position are stored per browser and address. Downloads are
 shared. Sample saves the first two video segments. Download saves the complete
 MP4 with audio when the source provides unencrypted audio and video. Each job needs enough room for both the partial file and the final
 MP4. Requeue the same title, quality and sample setting to resume an interrupted
-download. Ready files are rediscovered when the service starts. The trash button
+download. A running download shows its percentage, size so far and speed. Ready files are rediscovered when the service starts. The trash button
 deletes a finished or failed video from the server for everyone, together with
 its partial file. A download in progress cannot be deleted.
 

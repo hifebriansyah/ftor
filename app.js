@@ -13,6 +13,8 @@ const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${ico
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g,c=>(
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dateLabel = day => new Date(day+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
+const megabytes = bytes => (bytes/1048576).toFixed(1)+' MB';
+const speedLabel = bytes => bytes>=1048576 ? megabytes(bytes)+'/s' : (bytes/1024).toFixed(0)+' KB/s';
 const imdb = id => 'https://www.imdb.com/title/'+id+'/';
 const artwork = (id, type) => `https://images.metahub.space/${type}/${type==='poster'?'small':'medium'}/${id}/img`;
 const saved = JSON.parse(localStorage.getItem('ftor.list') || '{}');
@@ -196,7 +198,8 @@ function renderJobs() {
       <div class="info"><a class="text-link" href="#/movie/${j.id}"><h3>${escapeHTML(j.title)}</h3></a>
         <div class="sub">${j.quality}p · ${j.sample?'sample':'MP4'} ·
         <span class="${ready?'ready':failed?'error':''}">${j.state}</span>
-        ${ready?' · '+(j.bytes/1048576).toFixed(1)+' MB':j.state==='Downloading'?j.percent+'%':''}</div>
+        ${ready?' · '+megabytes(j.bytes):j.state==='Downloading'?
+          [j.percent+'%',megabytes(j.bytes),j.speed && speedLabel(j.speed)].filter(Boolean).join(' · '):''}</div>
         ${failed?`<div class="sub error">${escapeHTML(j.error)}</div>`:''}
         ${!ready && !failed?`<progress max="100" value="${j.percent}"></progress>`:''}
       </div><div class="actions">
@@ -228,7 +231,7 @@ async function enqueue({id,quality,sample}) {
 
 async function removeJob(file) {
   const {title,quality,sample,bytes}=jobs.find(j=>j.file===file);
-  const size=bytes?`, ${(bytes/1048576).toFixed(1)} MB`:'';
+  const size=bytes?', '+megabytes(bytes):'';
   if(!confirm(`Delete “${title}” (${quality}p${sample?' sample':''}${size}) from the server? This cannot be undone.`)) return;
   await api('download/'+file,undefined,'DELETE');
   localStorage.removeItem('ftor.time.'+file);

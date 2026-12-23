@@ -176,7 +176,7 @@ def download(url, height, output, sample):
                 for data in pool.map(lambda link: fragment(http, link), batch):
                     stream.write(data)
                     done += 1
-                    print(f"\r{height}p video: {done}/{len(segments)} segments",
+                    print(f"\r{height}p video: {done}/{len(segments)} segments {stream.tell()} bytes",
                           end="", file=sys.stderr, flush=True)
     with TemporaryDirectory(dir=output.parent) as folder:
         temp = Path(folder) / "video.mp4"
