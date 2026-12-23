@@ -18,7 +18,8 @@ download. Ready files are rediscovered when the service starts.
 
 ## ASUS installation
 
-- Source lives in `~/ftor` and the Rust binary in `~/.local/bin/ftor`.
+- `~/ftor` is a git checkout of `main` and the Rust binary is `~/.local/bin/ftor`.
+  Do not edit files there: the deploy script refuses to run over local changes.
 - The user service runs in `~/.local/share/ftor`. It contains the `media` and
   `cache` folders and a link to `~/ftor/vidcore.py`.
 - The worker uses the Python environment in `tools/venv`, Playwright Firefox
@@ -26,17 +27,23 @@ download. Ready files are rediscovered when the service starts.
 - Check service status with `systemctl --user status ftor` and logs with
   `journalctl --user -u ftor -n 50`. Restart only when the queue is idle.
 
+## Deploy
+
+Push to `main`, then run the script on the ASUS:
+
+```sh
+ssh mf@192.168.0.42 '~/ftor/deploy.sh'
+```
+
+It pulls only the latest commit of `main`, runs the Python and Rust tests, builds
+on the ASUS and restarts the service. It stops if a download is running, unless
+you add `--force`. If the new build does not answer, it puts the previous binary
+back. It needs git, gcc and Rust (rustup, in `~/.cargo`), none of which run in the
+background.
+
 ## Build and test
 
 The Rust binary embeds the HTML, CSS and JavaScript. From this folder, run
 `cargo test --locked` and `python -m unittest -v` in a Python environment with
-Playwright and urllib3. For an x86-64 Linux build on a Mac with rustup, use
-
-```sh
-rustup target add x86_64-unknown-linux-musl
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-  cargo build --release --locked --target x86_64-unknown-linux-musl
-```
-
-The executable is `target/x86_64-unknown-linux-musl/release/ftor`. Without
-`FTOR_ADDR` it listens on `127.0.0.1:3005`.
+Playwright and urllib3. `cargo build --release --locked` writes the executable to
+`target/release/ftor`. Without `FTOR_ADDR` it listens on `127.0.0.1:3005`.
