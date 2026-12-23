@@ -32,13 +32,23 @@ async fn main() -> std::io::Result<()> {
                 )
             }),
         )
+        .route(
+            "/hls.js",
+            get(async || {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../vendor/hls.light.min.js"),
+                )
+            }),
+        )
         .route("/api/home", get(catalogue::home))
         .route("/api/movie/{id}", get(catalogue::movie))
         .route("/api/search", get(catalogue::search))
         .route("/api/downloads", get(media::list))
         .route("/api/download", post(media::enqueue))
         .route("/api/download/{file}", delete(media::remove))
-        .route("/video/{file}", get(media::video));
+        .route("/video/{file}", get(media::video))
+        .route("/live/{file}/{part}", get(media::live));
     let addr = env::var("FTOR_ADDR").unwrap_or_else(|_| "127.0.0.1:3005".into());
     let listener = TcpListener::bind(&addr).await?;
     eprintln!("FTor listening on {addr}");

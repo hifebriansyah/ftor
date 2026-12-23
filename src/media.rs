@@ -2,7 +2,7 @@ use crate::{ApiError, catalogue::Movie};
 use axum::{
     Json,
     extract::{Path, Request},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,16 @@ fn progress(line: &str) -> Option<(u32, u64)> {
     let (n, total) = words.next()?.split_once('/')?;
     let percent = (n.parse::<u32>().ok()?.checked_mul(100)?).checked_div(total.parse().ok()?)?;
     Some((percent, words.nth(1)?.parse().ok()?))
+}
+
+/// The finished segments of a download, written by vidcore.py until the MP4 is complete.
+fn partial(file: &str) -> String {
+    format!("media/.{file}.av.part")
+}
+
+/// The HLS playlist of those segments.
+fn playlist(file: &str) -> String {
+    format!("media/.{file}.m3u8")
 }
 
 async fn run(settings: Selection, file: String) {
@@ -213,8 +223,7 @@ pub async fn remove(headers: HeaderMap, Path(file): Path<String>) -> Result<Stat
     if !matches!(job.state, "Ready" | "Failed") {
         return Err((StatusCode::CONFLICT, "Wait for this download to finish."));
     }
-    // vidcore.py keeps the segments of an interrupted download in the partial file.
-    for path in [format!("media/{file}"), format!("media/.{file}.av.part")] {
+    for path in [format!("media/{file}"), partial(&file), playlist(&file)] {
         if let Err(error) = fs::remove_file(&path).await
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -275,6 +284,33 @@ pub async fn video(Path(file): Path<String>, request: Request) -> Result<Respons
         .map(IntoResponse::into_response)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Unable to read video."))
 }
+
+/// Play a download that is not complete yet: `index.m3u8` lists its finished
+/// segments and `video.mp4` is the growing file they are in.
+pub async fn live(
+    Path((file, part)): Path<(String, String)>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let missing = (StatusCode::NOT_FOUND, "Video unavailable.");
+    if !JOBS.lock().await.contains_key(&file) {
+        return Err(missing);
+    }
+    let (path, mime) = match part.as_str() {
+        "index.m3u8" => (playlist(&file), "application/vnd.apple.mpegurl"),
+        "video.mp4" => (partial(&file), "video/mp4"),
+        _ => return Err(missing),
+    };
+    let mut response = ServeFile::new(path)
+        .try_call(request)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Unable to read video."))?
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

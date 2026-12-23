@@ -7,6 +7,7 @@ Repeat an interrupted command to resume. Allow room for the partial file and MP4
     python vidcore.py https://vidcore.io/movie/tt0427340 -q 720 -o movie.mp4
 """
 import argparse
+import math
 import re
 import subprocess
 import sys
@@ -114,15 +115,15 @@ def fragment(http, url):
 
 
 def resume(stream, initial):
-    """Skip complete moof/mdat pairs and discard a torn final write."""
+    """Skip complete moof/mdat pairs, discard a torn final write and return their sizes."""
     length = stream.seek(0, 2)
     if not length:
         stream.write(initial)
-        return 0
+        return []
     stream.seek(0)
     if stream.read(len(initial)) != initial:
         raise ValueError("Partial file differs from this stream. Choose another output path.")
-    done = 0
+    sizes = []
     while stream.tell() < length:
         start = stream.tell()
         for expected in (b"moof", b"mdat"):
@@ -135,12 +136,39 @@ def resume(stream, initial):
             if stream.seek(size - BOX.size, 1) > length:
                 break
         else:
-            done += 1
+            sizes.append(stream.tell() - start)
             continue
         stream.seek(start)
         stream.truncate()
         break
-    return done
+    return sizes
+
+
+class LivePlaylist:
+    """An HLS playlist of the finished segments, to watch the partial file while it grows."""
+
+    def __init__(self, path, init_size, durations):
+        self.file = path.open("w")
+        self.durations = iter(durations)
+        self.offset = init_size
+        self.file.write("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:EVENT\n"
+                        f"#EXT-X-TARGETDURATION:{math.ceil(max(durations))}\n"
+                        "#EXT-X-START:TIME-OFFSET=0\n"
+                        f'#EXT-X-MAP:URI="video.mp4",BYTERANGE="{init_size}@0"\n')
+
+    def add(self, size):
+        self.file.write(f"#EXTINF:{next(self.durations):.6f},\n"
+                        f"#EXT-X-BYTERANGE:{size}@{self.offset}\nvideo.mp4\n")
+        self.file.flush()
+        self.offset += size
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, error, *_):
+        if not error:
+            self.file.write("#EXT-X-ENDLIST\n")
+        self.file.close()
 
 
 def download(url, height, output, sample):
@@ -150,6 +178,7 @@ def download(url, height, output, sample):
     master, headers = discover(url)
     retries = urllib3.Retry(total=3, backoff_factor=0.5, status_forcelist=(500, 502, 503, 504))
     partial = output.with_name(f".{output.name}.av.part")
+    live = output.with_name(f".{output.name}.m3u8")
     with urllib3.PoolManager(headers=headers, timeout=30, retries=retries, maxsize=WORKERS) as http:
         master_playlist = fetch(http, master).decode()
         if "#EXT-X-SESSION-KEY" in master_playlist:
@@ -162,19 +191,26 @@ def download(url, height, output, sample):
         initial = fetch(http, urljoin(variant, init[1]))
         require_clear_tracks(initial)
         segments = [urljoin(variant, line) for line in playlist.splitlines() if line and line[0] != "#"]
-        if not segments:
-            raise ValueError("Empty playlist")
+        durations = [float(value) for value in re.findall(r"^#EXTINF:([\d.]+)", playlist, re.M)]
+        if not segments or len(durations) != len(segments):
+            raise ValueError("Empty or incomplete playlist")
         if sample:
             segments = segments[:2]
 
-        with partial.open("a+b") as stream, ThreadPoolExecutor(WORKERS) as pool:
-            done = resume(stream, initial)
+        with (partial.open("a+b") as stream, ThreadPoolExecutor(WORKERS) as pool,
+              LivePlaylist(live, len(initial), durations) as finished):
+            sizes = resume(stream, initial)
+            done = len(sizes)
             if done > len(segments):
                 raise ValueError("Partial file is longer than this download")
+            for size in sizes:
+                finished.add(size)
             while done < len(segments):
                 batch = segments[done:done + WORKERS * 2]
                 for data in pool.map(lambda link: fragment(http, link), batch):
                     stream.write(data)
+                    stream.flush()  # list a segment only once it can be read
+                    finished.add(len(data))
                     done += 1
                     print(f"\r{height}p video: {done}/{len(segments)} segments {stream.tell()} bytes",
                           end="", file=sys.stderr, flush=True)
@@ -185,6 +221,7 @@ def download(url, height, output, sample):
                        check=True)
         output.hardlink_to(temp)
     partial.unlink()
+    live.unlink()
     print(f"\nSaved video with audio to {output}", file=sys.stderr)
 
 

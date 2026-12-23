@@ -50,27 +50,41 @@ sd/index.m3u8?s=abc
         for cut in (0, 1, 12, len(segment) - 1):
             with self.subTest(cut=cut):
                 stream = BytesIO(init + segment + segment[:cut])
-                done = resume(stream, init)
-                self.assertEqual((done, stream.getvalue(), stream.tell()),
-                                 (1, init + segment, len(init + segment)))
+                sizes = resume(stream, init)
+                self.assertEqual((sizes, stream.getvalue(), stream.tell()),
+                                 ([len(segment)], init + segment, len(init + segment)))
 
-    def test_progress_reports_segments_and_file_size(self):
-        """FTor reads these lines to show the percentage, size and speed."""
+    def test_download_reports_progress_and_lists_segments(self):
+        """FTor reads both to show the speed and to play an unfinished movie."""
         init, segment = b"init", box(b"moof", b"info") + box(b"mdat", b"frame")
+        size = len(segment)
         responses = {
             "https://x/master": b"#EXT-X-STREAM-INF:RESOLUTION=1280x720\nlow\n",
-            "https://x/low": b'#EXT-X-MAP:URI="init"\na\nb\n#EXT-X-ENDLIST',
+            "https://x/low": b'#EXT-X-MAP:URI="init"\n#EXTINF:6.5,\na\n#EXTINF:2,\nb\n#EXT-X-ENDLIST',
             "https://x/init": init, "https://x/a": segment, "https://x/b": segment,
         }
+        playlists = []
+
+        def join(args, check):
+            playlists.append((args[-1].parent.parent / ".movie.mp4.m3u8").read_text())
+            args[-1].touch()
+
         with (TemporaryDirectory() as folder, redirect_stderr(StringIO()) as log,
               patch("vidcore.discover", return_value=("https://x/master", {})),
               patch("vidcore.fetch", side_effect=lambda http, url: responses[url]),
               patch("vidcore.require_clear_tracks"),
-              patch("vidcore.subprocess.run", side_effect=lambda args, check: args[-1].touch())):
+              patch("vidcore.subprocess.run", side_effect=join)):
+            # The first segment is left over from an interrupted download.
+            (Path(folder) / ".movie.mp4.av.part").write_bytes(init + segment)
             download("page", 720, Path(folder) / "movie.mp4", False)
-        size = len(init) + len(segment)
-        self.assertIn(f"\r720p video: 1/2 segments {size} bytes"
-                      f"\r720p video: 2/2 segments {size + len(segment)} bytes", log.getvalue())
+            self.assertEqual([p.name for p in Path(folder).iterdir()], ["movie.mp4"])
+        self.assertIn(f"\r720p video: 2/2 segments {4 + 2 * size} bytes", log.getvalue())
+        self.assertEqual(playlists[0].splitlines()[3:], [
+            "#EXT-X-TARGETDURATION:7", "#EXT-X-START:TIME-OFFSET=0",
+            '#EXT-X-MAP:URI="video.mp4",BYTERANGE="4@0"',
+            "#EXTINF:6.500000,", f"#EXT-X-BYTERANGE:{size}@4", "video.mp4",
+            "#EXTINF:2.000000,", f"#EXT-X-BYTERANGE:{size}@{4 + size}", "video.mp4", "#EXT-X-ENDLIST",
+        ])
 
     def test_resume_refuses_unrelated_file(self):
         with self.assertRaises(ValueError):

@@ -203,7 +203,7 @@ function renderJobs() {
         ${failed?`<div class="sub error">${escapeHTML(j.error)}</div>`:''}
         ${!ready && !failed?`<progress max="100" value="${j.percent}"></progress>`:''}
       </div><div class="actions">
-        ${ready?`<button class="button primary" data-play="${j.file}">${icon('play')} Play</button>`:
+        ${ready || playsEarly(j)?`<button class="button primary" data-play="${j.file}">${icon('play')} Play</button>`:
           failed?`<button class="button" data-retry="${j.file}">Retry</button>`:''}
         ${ready || failed?`<button class="button square" data-remove="${j.file}" title="Delete"
           aria-label="Delete ${escapeHTML(j.title)} ${j.quality}p${j.sample?' sample':''}">${icon('trash')}</button>`:''}
@@ -216,6 +216,7 @@ async function refreshJobs() {
   try {
     jobs=await api('downloads');
     renderJobs();
+    followDownload();
   } catch {
     if($('#jobs')) $('#jobs').textContent='Unable to reach the server. Retrying…';
   } finally {
@@ -240,26 +241,71 @@ async function removeJob(file) {
 }
 
 const player=$('#player'), video=$('video');
-function play(file) {
-  const job=jobs.find(j=>j.file===file);
-  $('#playing').textContent=job.title+' · '+job.quality+'p';
+const playsEarly = job => ['Downloading','Finalising'].includes(job.state);
+let playing, hls;  // playing: {file, live}, live while watching an unfinished download
+
+function loadHls() {
+  return window.Hls ? Promise.resolve() : new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.src='/hls.js';
+    script.onload=resolve;
+    script.onerror=()=>reject(new Error('Unable to load the player.'));
+    document.head.append(script);
+  });
+}
+
+function detach() {
+  hls?.destroy();
+  hls=undefined;
+  video.onloadedmetadata=video.ontimeupdate=video.onended=null;
+  video.removeAttribute('src');
+  video.load();
+}
+
+function playingLabel(job) {
+  $('#playing').textContent=[job.title,job.quality+'p',playing.live && (playsEarly(job)?
+    'Downloading '+job.percent+'%':job.state==='Failed' && 'Download stopped')].filter(Boolean).join(' · ');
+}
+
+function open(file,live,start,paused) {
   const key='ftor.time.'+file;
+  detach();
+  playing={file,live};
   video.onloadedmetadata=()=>{
-    const position=Number(localStorage.getItem(key));
-    if(position>0 && position<video.duration-3) video.currentTime=position;
+    if(start>0 && start<video.duration-(live?0:3)) video.currentTime=start;
+    video.ontimeupdate=()=>localStorage.setItem(key,Math.floor(video.currentTime));
   };
-  video.ontimeupdate=()=>localStorage.setItem(key,Math.floor(video.currentTime));
-  video.onended=()=>localStorage.removeItem(key);
-  video.src='/video/'+file;
+  video.onended=()=>{
+    if(!playing.live) localStorage.removeItem(key);
+  };
+  const url=live?`/live/${file}/index.m3u8`:'/video/'+file;
+  if(live && window.Hls?.isSupported()) {
+    hls=new Hls({startPosition:0});
+    hls.loadSource(url);
+    hls.attachMedia(video);
+  } else video.src=url;
+  if(!paused) video.play().catch(()=>{});
+}
+
+async function play(file) {
+  const job=jobs.find(j=>j.file===file), live=job.state!=='Ready';
+  if(live) await loadHls();
+  open(file,live,Number(localStorage.getItem('ftor.time.'+file)));
+  playingLabel(job);
   player.showModal();
-  video.play().catch(()=>{});
+}
+
+// The partial file is gone once the MP4 is complete, so continue from there.
+function followDownload() {
+  const job=playing?.live && jobs.find(j=>j.file===playing.file);
+  if(!job) return;
+  if(job.state==='Ready') open(job.file,false,video.currentTime,video.paused && !video.ended);
+  playingLabel(job);
 }
 $('#close').onclick=()=>player.close();
 player.onclose=()=>{
-  video.pause();
-  video.ontimeupdate=null;
-  video.removeAttribute('src');
-  video.load();
+  playing=undefined;
+  detach();
 };
 
 async function route() {
@@ -333,7 +379,7 @@ app.addEventListener('click',async e=>{
         {id:d.start,quality:Number($('#quality').value),sample:!!d.sample});
     } else if(d.remove) {
       await removeJob(d.remove);
-    } else if(d.play)play(d.play);
+    } else if(d.play) await play(d.play);
     else if(b.id==='retry')route();
   } catch(err) {
     b.disabled=false;

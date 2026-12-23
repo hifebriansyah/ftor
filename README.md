@@ -14,7 +14,9 @@ My list and playback position are stored per browser and address. Downloads are
 shared. Sample saves the first two video segments. Download saves the complete
 MP4 with audio when the source provides unencrypted audio and video. Each job needs enough room for both the partial file and the final
 MP4. Requeue the same title, quality and sample setting to resume an interrupted
-download. A running download shows its percentage, size so far and speed. Ready files are rediscovered when the service starts. The trash button
+download. A running download shows its percentage, size so far and speed, and can already be
+watched: Play works in the part that is on the server, and moves on to the
+complete file when it is ready. Ready files are rediscovered when the service starts. The trash button
 deletes a finished or failed video from the server for everyone, together with
 its partial file. A download in progress cannot be deleted.
 
@@ -28,6 +30,14 @@ its partial file. A download in progress cannot be deleted.
   in `tools/browsers` and FFmpeg from imageio-ffmpeg. The server also uses curl.
 - Check service status with `systemctl --user status ftor` and logs with
   `journalctl --user -u ftor -n 50`. Restart only when the queue is idle.
+
+## Watching an unfinished download
+
+`vidcore.py` appends finished segments to `media/.<file>.av.part` and lists each
+one, with its place in that file, in the HLS playlist `media/.<file>.m3u8`. The
+server offers both under `/live/<file>/`. The page plays them with hls.js
+(`vendor/`, loaded only when needed), or with the browser's own HLS support. Both
+files are removed when the MP4 is complete, and the page then switches to it.
 
 ## Deploy
 
