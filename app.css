@@ -122,3 +122,5 @@ footer{display:flex;gap:18px;flex-wrap:wrap;margin:44px 0 0;color:var(--muted);f
  .badge{font-size:11px;bottom:7px;left:7px}.card h3{font-size:14px}.job .info{min-width:160px}
 }
 @media(max-width:520px){.grid{--columns:2}.rail{grid-auto-columns:39%}section:has(.tabs) .arrows{display:none}.heading{font-size:26px}.downloads select{height:40px}.downloads .actions{gap:6px}.downloads .button{padding:0 10px}}
+#subtitles{display:flex;align-items:center;gap:6px;margin-left:auto}#subtitles .square:not([data-sub=remove]){color:white}#subtitles output{min-width:50px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums}
+@media(max-width:760px){#player .row{flex-wrap:wrap}#subtitles{order:3;width:100%;margin:0;flex-wrap:wrap}}

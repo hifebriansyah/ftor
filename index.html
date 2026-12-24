@@ -32,7 +32,9 @@
 </header>
 <main class="wrap" id="app"></main>
 <dialog id="player">
-  <div class="row"><strong id="playing"></strong><button aria-label="Close player" id="close">×</button></div>
+  <div class="row"><strong id="playing"></strong><div id="subtitles"></div>
+    <input id="subtitle-file" type="file" accept=".srt,.vtt" hidden>
+    <button aria-label="Close player" id="close">×</button></div>
   <video controls playsinline></video>
 </dialog>
 <div role="status" id="toast"></div>

@@ -22,6 +22,15 @@ Ready files are rediscovered when the service starts. The trash button deletes a
 finished, paused or failed video from the server for everyone, together with its
 partial file. Pause a running download to delete it.
 
+## Subtitles
+
+"Add subtitles" in the player takes your own `.srt` or `.vtt` file, up to 1 MB. The
+page converts it to WebVTT and the server keeps it as `media/<IMDb ID>.vtt`, for every
+quality and device. The − and + buttons move the text by half a second when it does
+not match the sound. That, and whether subtitles are shown, is remembered per browser.
+C or the browser's own subtitle menu, also in full screen, turns them on and off.
+Deleting the last video of a movie deletes its subtitles too.
+
 ## ASUS installation
 
 - `~/ftor` is a git checkout of `main` and the Rust binary is `~/.local/bin/ftor`.

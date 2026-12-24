@@ -290,7 +290,80 @@ pub async fn remove(headers: HeaderMap, Path(file): Path<String>) -> Result<Stat
             ));
         }
     }
-    jobs.remove(&file);
+    // The other qualities of a movie use the same subtitles.
+    if let Some(job) = jobs.remove(&file)
+        && !has_movie(&jobs, &job.selection.id)
+    {
+        delete_subtitles(&job.selection.id).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn subtitle_path(id: &str) -> String {
+    format!("media/{id}.vtt")
+}
+
+fn has_movie(jobs: &BTreeMap<String, Job>, id: &str) -> bool {
+    jobs.values().any(|job| job.selection.id == id)
+}
+
+async fn delete_subtitles(id: &str) -> Result<(), ApiError> {
+    match fs::remove_file(subtitle_path(id)).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("Cannot delete the subtitles of {id}: {error}");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unable to delete the subtitles.",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The WebVTT subtitles of a movie, empty when it has none.
+pub async fn subtitles(Path(id): Path<String>) -> Result<Response, ApiError> {
+    if !valid_id(&id) {
+        return Err(INVALID);
+    }
+    let text = fs::read_to_string(subtitle_path(&id))
+        .await
+        .unwrap_or_default();
+    Ok(([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], text).into_response())
+}
+
+/// Keep subtitles for a movie in Downloads. The page has converted them to WebVTT.
+pub async fn save_subtitles(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(text): Json<String>,
+) -> Result<StatusCode, ApiError> {
+    check_origin(&headers)?;
+    if !valid_id(&id) || !text.starts_with("WEBVTT") {
+        return Err((StatusCode::BAD_REQUEST, "Invalid subtitles."));
+    }
+    let jobs = JOBS.lock().await;
+    if !has_movie(&jobs, &id) {
+        return Err((StatusCode::NOT_FOUND, "This movie is not in Downloads."));
+    }
+    fs::write(subtitle_path(&id), text).await.map_err(|error| {
+        eprintln!("Cannot save the subtitles of {id}: {error}");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Unable to save the subtitles.",
+        )
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_subtitles(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    check_origin(&headers)?;
+    if !valid_id(&id) {
+        return Err(INVALID);
+    }
+    delete_subtitles(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -437,6 +510,37 @@ mod tests {
         assert_eq!(JOBS.lock().await[&file].state, "Paused");
         assert_eq!(status(&headers, &file).await, StatusCode::NO_CONTENT);
         assert_eq!(status(&headers, &file).await, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn saves_subtitles_only_for_known_movies_from_the_own_page() {
+        let save = async |headers: &HeaderMap, id: &str, text: &str| match save_subtitles(
+            headers.clone(),
+            Path(id.to_owned()),
+            Json(text.to_owned()),
+        )
+        .await
+        {
+            Ok(status) | Err((status, _)) => status,
+        };
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            save(&headers, "tt0000002", "WEBVTT").await,
+            StatusCode::FORBIDDEN
+        );
+        headers.insert("x-ftor", "1".parse().unwrap());
+        assert_eq!(
+            save(&headers, "../tt0000002", "WEBVTT").await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            save(&headers, "tt0000002", "<html>").await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            save(&headers, "tt0000002", "WEBVTT").await,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[test]

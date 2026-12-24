@@ -6,6 +6,7 @@ const icons = {
   plus:'M12 5v14M5 12h14', check:'m5 12 4 4 10-10', left:'m15 6-6 6 6 6',
   right:'m9 6 6 6-6 6', down:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   play:'M6 4v16l13-8Z', pause:'M6 4h4v16H6zm8 0h4v16h-4z', arrow:'M4 12h16m-6-6 6 6-6 6',
+  captions:'M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 15h4m4 0h2M7 11h2m4 0h4',
   external:'M14 4h6v6m0-6L10 14m-1-9H4v15h15v-5',
   trash:'M3 6h18m-2 0v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6m3 0V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2m-6 5v6m4-6v6'
 };
@@ -24,6 +25,8 @@ let listings, slide=0, featured=[], revision=0, jobs=[], timer, toastTimer, toda
 
 function toast(message) {
   clearTimeout(toastTimer);
+  // An open player covers everything outside it.
+  (player.open?player:document.body).append($('#toast'));
   $('#toast').textContent=message;
   toastTimer=setTimeout(()=>$('#toast').textContent='',3200);
 }
@@ -265,6 +268,130 @@ function loadHls() {
   });
 }
 
+// Subtitles belong to a movie, so every quality and device shares the file. The
+// timing and whether they are shown are remembered per browser.
+let subtitle;  // {id, track}, track is missing while the movie has no subtitles
+const offsetKey = id => 'ftor.subtitle-offset.'+id;
+const offset = () => Number(localStorage.getItem(offsetKey(subtitle.id))) || 0;
+const subtitlesOn = () => subtitle?.track?.track.mode==='showing';
+
+/** Decode a subtitle file and turn SubRip into WebVTT, the only format browsers show. */
+function toVtt(buffer) {
+  const bytes=new Uint8Array(buffer);
+  let text;
+  if(bytes[0]===0xff && bytes[1]===0xfe) text=new TextDecoder('utf-16le').decode(bytes);
+  else if(bytes[0]===0xfe && bytes[1]===0xff) text=new TextDecoder('utf-16be').decode(bytes);
+  else try {text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+  catch {text=new TextDecoder('windows-1252').decode(bytes)}
+  text=text.replace(/\r\n?/g,'\n');
+  if(!text.startsWith('WEBVTT')) {
+    const time=(h,m,s,ms)=>`${h.padStart(2,'0')}:${m}:${s}.${ms.padEnd(3,'0')}`;
+    text='WEBVTT\n\n'+text.trim()
+      .replace(/^\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3}).*$/gm,
+        (_,...t)=>time(...t.slice(0,4))+' --> '+time(...t.slice(4,8)))
+      .replace(/\{\\[^}]*\}|<(?!\/?[ibu]>)[^>\n]*>/gi,'')+'\n';
+  }
+  if(!/^(\d+:)?\d\d:\d\d\.\d{3}\s+-->/m.test(text)) throw new Error('This is not an SRT or VTT subtitle file.');
+  return text;
+}
+
+function shiftCues() {
+  const by=offset();
+  for(const cue of subtitle.track.track.cues || []) {
+    cue.base??=[cue.startTime,cue.endTime];
+    // Shift from the original times, so cues cut off at the start come back.
+    [cue.startTime,cue.endTime]=cue.base.map(t=>Math.max(0,t+by));
+  }
+}
+
+function renderSubtitles() {
+  const by=subtitle?.track ? offset() : 0, on=subtitlesOn();
+  $('#subtitles').innerHTML=!subtitle ? '' : !subtitle.track ?
+    `<button class="button" data-sub="file">${icon('captions')}Add subtitles</button>` :
+    `<button class="button ${on?'saved':''}" data-sub="toggle" aria-pressed="${on}" title="Show or hide subtitles (C)">${icon('captions')}Subtitles</button>
+    <button class="button square" data-sub="-0.5" aria-label="Show subtitles 0.5 seconds earlier" title="0.5 seconds earlier">−</button>
+    <output title="Subtitle timing">${by>0?'+':''}${by.toFixed(1)} s</output>
+    <button class="button square" data-sub="0.5" aria-label="Show subtitles 0.5 seconds later" title="0.5 seconds later">+</button>
+    <button class="button" data-sub="file">Change</button>
+    <button class="button square" data-sub="remove" aria-label="Remove subtitles" title="Remove subtitles">${icon('trash')}</button>`;
+}
+
+function showSubtitles(on) {
+  subtitle.track.track.mode=on?'showing':'disabled';
+}
+
+function dropTrack() {
+  if(!subtitle?.track) return;
+  URL.revokeObjectURL(subtitle.track.src);
+  subtitle.track.remove();
+  subtitle.track=undefined;
+}
+
+function setSubtitles(vtt) {
+  dropTrack();
+  if(vtt) {
+    const track=document.createElement('track');
+    track.kind='subtitles';
+    track.label='Subtitles';
+    track.src=URL.createObjectURL(new Blob([vtt],{type:'text/vtt'}));
+    track.onload=shiftCues;
+    subtitle.track=track;
+    video.append(track);
+    showSubtitles(localStorage.getItem('ftor.subtitles')!=='off');
+  }
+  renderSubtitles();
+}
+
+async function loadSubtitles(id) {
+  const mine=subtitle={id};
+  renderSubtitles();
+  const response=await fetch('/api/subtitles/'+id,{cache:'no-store'}).catch(()=>null);
+  const vtt=response?.ok ? await response.text() : '';
+  if(subtitle===mine && !mine.track) setSubtitles(vtt);
+}
+
+// Also fires for the subtitle menu of the browser's own controls.
+video.textTracks.onchange=()=>{
+  if(!subtitle?.track) return;
+  localStorage.setItem('ftor.subtitles',subtitlesOn()?'on':'off');
+  if(subtitlesOn()) shiftCues();
+  renderSubtitles();
+};
+
+$('#subtitles').onclick=async e=>{
+  const action=e.target.closest('button')?.dataset.sub;
+  if(!action) return;
+  if(action==='file') $('#subtitle-file').click();
+  else if(action==='toggle') showSubtitles(!subtitlesOn());
+  else if(action==='remove') {
+    if(!confirm('Remove the subtitles of this movie from the server?')) return;
+    const mine=subtitle;
+    try {
+      await api('subtitles/'+mine.id,undefined,'DELETE');
+      localStorage.removeItem(offsetKey(mine.id));
+      if(subtitle===mine) setSubtitles('');
+    } catch(err) {toast(err.message)}
+  } else {
+    localStorage.setItem(offsetKey(subtitle.id),offset()+Number(action));
+    shiftCues();
+    renderSubtitles();
+  }
+};
+
+$('#subtitle-file').onchange=async e=>{
+  const [file]=e.target.files, mine=subtitle;
+  if(!file || !mine) return;
+  try {
+    if(file.size>1048576) throw new Error('This subtitle file is larger than 1 MB.');
+    const vtt=toVtt(await file.arrayBuffer());
+    await api('subtitles/'+mine.id,vtt,'PUT');
+    localStorage.removeItem(offsetKey(mine.id));
+    localStorage.setItem('ftor.subtitles','on');
+    if(subtitle===mine) setSubtitles(vtt);
+  } catch(err) {toast(err.message)}
+  e.target.value='';
+};
+
 function detach() {
   hls?.destroy();
   hls=undefined;
@@ -303,6 +430,7 @@ async function play(file) {
   if(live) await loadHls();
   open(file,live,Number(localStorage.getItem('ftor.time.'+file)));
   playingLabel(job);
+  loadSubtitles(job.id);
   player.showModal();
 }
 
@@ -316,6 +444,8 @@ function followDownload() {
 $('#close').onclick=()=>player.close();
 player.onclose=()=>{
   playing=undefined;
+  dropTrack();
+  subtitle=undefined;
   detach();
 };
 
@@ -399,6 +529,9 @@ app.addEventListener('click',async e=>{
     b.disabled=false;
     toast(err.message);
   }
+});
+window.addEventListener('keydown',e=>{
+  if(e.key.toLowerCase()==='c' && !e.metaKey && !e.ctrlKey && !e.altKey && player.open && subtitle?.track) showSubtitles(!subtitlesOn());
 });
 $('#search').onsubmit=e=>{
   e.preventDefault();
