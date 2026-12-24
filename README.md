@@ -24,12 +24,19 @@ partial file. Pause a running download to delete it.
 
 ## Subtitles
 
-"Add subtitles" in the player takes your own `.srt` or `.vtt` file, up to 1 MB. The
-page converts it to WebVTT and the server keeps it as `media/<IMDb ID>.vtt`, for every
-quality and device. The − and + buttons move the text by half a second when it does
-not match the sound. That, and whether subtitles are shown, is remembered per browser.
-C or the browser's own subtitle menu, also in full screen, turns them on and off.
-Deleting the last video of a movie deletes its subtitles too.
+The subtitle button in the player bar lists the subtitles OpenSubtitles has for the
+movie, by language. The page asks Stremio's public OpenSubtitles add-on for them by
+IMDb ID, so it needs no account, only internet on the watching device. "Use my own
+file" takes an `.srt` or `.vtt` file of up to 1 MB instead.
+
+The page converts the choice to WebVTT and the server keeps it as
+`media/<IMDb ID>.vtt`, for every quality and device. Deleting the last video of a movie
+deletes it too. Versions of a movie differ, so try another entry, or move the text by
+half a second with − and +, when it does not match the sound. The timing, the language
+and whether subtitles are shown are remembered per browser.
+
+Keys: Space plays and pauses, the arrows skip 5 seconds, F is full screen, M mutes and
+C shows or hides the subtitles.
 
 ## ASUS installation
 

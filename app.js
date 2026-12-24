@@ -7,6 +7,10 @@ const icons = {
   right:'m9 6 6 6-6 6', down:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   play:'M6 4v16l13-8Z', pause:'M6 4h4v16H6zm8 0h4v16h-4z', arrow:'M4 12h16m-6-6 6 6-6 6',
   captions:'M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 15h4m4 0h2M7 11h2m4 0h4',
+  volume:'M11 5 6 9H2v6h4l5 4ZM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14', muted:'M11 5 6 9H2v6h4l5 4ZM22 9l-6 6M16 9l6 6',
+  full:'M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3',
+  small:'M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3',
+  pip:'M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M14 13h6a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2Z',
   external:'M14 4h6v6m0-6L10 14m-1-9H4v15h15v-5',
   trash:'M3 6h18m-2 0v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6m3 0V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2m-6 5v6m4-6v6'
 };
@@ -26,7 +30,7 @@ let listings, slide=0, featured=[], revision=0, jobs=[], timer, toastTimer, toda
 function toast(message) {
   clearTimeout(toastTimer);
   // An open player covers everything outside it.
-  (player.open?player:document.body).append($('#toast'));
+  (document.fullscreenElement || (player.open?player:document.body)).append($('#toast'));
   $('#toast').textContent=message;
   toastTimer=setTimeout(()=>$('#toast').textContent='',3200);
 }
@@ -268,15 +272,110 @@ function loadHls() {
   });
 }
 
+// The player has its own bar, because browsers take no extra buttons in theirs.
+const controls=$('#screen'), control=name=>$(`[data-control=${name}]`);
+const clock = s => {
+  s=Math.floor(s) || 0;
+  const pad=n=>String(n).padStart(2,'0');
+  return (s>=3600?Math.floor(s/3600)+':'+pad(Math.floor(s/60)%60):Math.floor(s/60))+':'+pad(s%60);
+};
+let idleTimer;
+
+function setControl(name,symbol,label) {
+  control(name).innerHTML=icon(symbol);
+  if(label) control(name).title=control(name).ariaLabel=label;
+}
+
+function wake() {
+  clearTimeout(idleTimer);
+  controls.classList.remove('idle');
+  idleTimer=setTimeout(()=>{
+    if(!video.paused && menu.hidden) controls.classList.add('idle');
+  },2600);
+}
+
+function showTime() {
+  const {currentTime,duration}=video, known=Number.isFinite(duration);
+  $('#seek').value=known?currentTime/duration*1000:0;
+  $('#seek').style.setProperty('--at',$('#seek').value/10+'%');
+  $('#seek').ariaValueText=clock(currentTime);
+  $('#time').textContent=`${clock(currentTime)} / ${clock(known?duration:0)}`;
+}
+
+function showVolume() {
+  const silent=video.muted || !video.volume;
+  setControl('mute',silent?'muted':'volume',silent?'Unmute (M)':'Mute (M)');
+  $('#volume').value=silent?0:video.volume;
+  $('#volume').style.setProperty('--at',$('#volume').value*100+'%');
+}
+
+function showPlaying() {
+  setControl('play',video.paused?'play':'pause',video.paused?'Play (Space)':'Pause (Space)');
+  wake();
+}
+
+function showFull() {
+  const full=!!document.fullscreenElement;
+  setControl('full',full?'small':'full',full?'Exit full screen (F)':'Full screen (F)');
+}
+
+const actions={
+  play:()=>video.paused?video.play().catch(()=>{}):video.pause(),
+  mute:()=>{video.muted=!video.muted},
+  rate:()=>{
+    const rates=[1,1.25,1.5,2,.75];
+    video.defaultPlaybackRate=video.playbackRate=rates[(rates.indexOf(video.playbackRate)+1)%rates.length];
+  },
+  subtitles:()=>openMenu(menu.hidden),
+  pip:()=>document.pictureInPictureElement?document.exitPictureInPicture():video.requestPictureInPicture().catch(()=>{}),
+  full:()=>{
+    if(document.fullscreenElement) document.exitFullscreen();
+    else if(controls.requestFullscreen) controls.requestFullscreen().catch(()=>{});
+    else video.webkitEnterFullscreen?.();  // iPhone: only the video itself
+  }
+};
+
+$('#controls').onclick=e=>actions[e.target.closest('button')?.dataset.control]?.();
+$('#seek').oninput=e=>{if(Number.isFinite(video.duration)) video.currentTime=e.target.value/1000*video.duration};
+$('#volume').oninput=e=>{video.muted=false; video.volume=e.target.value};
+for(const type of ['timeupdate','durationchange','seeking','emptied']) video.addEventListener(type,showTime);
+for(const type of ['play','pause','emptied']) video.addEventListener(type,showPlaying);
+video.onvolumechange=showVolume;
+video.onratechange=()=>{control('rate').textContent=video.playbackRate+'×'};
+video.onclick=e=>{
+  if(!menu.hidden) openMenu(false);
+  else if(e.pointerType!=='touch') actions.play();
+};
+video.ondblclick=e=>{if(e.pointerType!=='touch') actions.full()};
+controls.onpointermove=controls.onpointerdown=controls.onfocusin=wake;
+document.addEventListener('fullscreenchange',showFull);
+window.addEventListener('keydown',e=>{
+  if(!player.open || e.metaKey || e.ctrlKey || e.altKey || e.target.matches('select')) return;
+  const key=e.key.toLowerCase(), step={arrowleft:-5,arrowright:5}[key];
+  if(key===' ' && e.target.closest('button')) return;
+  if(step && e.target.type!=='range') video.currentTime+=step;
+  else if(key===' ' || key==='k') actions.play();
+  else if(key==='f') actions.full();
+  else if(key==='m') actions.mute();
+  else if(key==='c' && subtitle?.track) showSubtitles(!subtitlesOn());
+  else return;
+  e.preventDefault();
+  wake();
+});
+
 // Subtitles belong to a movie, so every quality and device shares the file. The
 // timing and whether they are shown are remembered per browser.
-let subtitle;  // {id, track}, track is missing while the movie has no subtitles
+const menu=$('#subtitles');
+let subtitle;  // {id, track, source, name, found}, track is missing without subtitles
 const offsetKey = id => 'ftor.subtitle-offset.'+id;
 const offset = () => Number(localStorage.getItem(offsetKey(subtitle.id))) || 0;
 const subtitlesOn = () => subtitle?.track?.track.mode==='showing';
+const languageNames = new Intl.DisplayNames('en',{type:'language'});
+const languageName = code => ({pob:'Portuguese (Brazil)',spl:'Spanish (Latin America)',zht:'Chinese (traditional)',
+  zhc:'Chinese (Cantonese)',zhe:'Chinese (bilingual)'})[code] || languageNames.of(code);
 
 /** Decode a subtitle file and turn SubRip into WebVTT, the only format browsers show. */
-function toVtt(buffer) {
+function toVtt(buffer,id,name) {
   const bytes=new Uint8Array(buffer);
   let text;
   if(bytes[0]===0xff && bytes[1]===0xfe) text=new TextDecoder('utf-16le').decode(bytes);
@@ -284,9 +383,12 @@ function toVtt(buffer) {
   else try {text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
   catch {text=new TextDecoder('windows-1252').decode(bytes)}
   text=text.replace(/\r\n?/g,'\n');
-  if(!text.startsWith('WEBVTT')) {
+  // The first line may carry text: it tells every device which subtitles these are.
+  const heading=`WEBVTT ${id} ${name.replace(/\s+|-->/g,' ')}`;
+  if(text.startsWith('WEBVTT')) text=text.replace(/^.*/,()=>heading);
+  else {
     const time=(h,m,s,ms)=>`${h.padStart(2,'0')}:${m}:${s}.${ms.padEnd(3,'0')}`;
-    text='WEBVTT\n\n'+text.trim()
+    text=heading+'\n\n'+text.trim()
       .replace(/^\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3}).*$/gm,
         (_,...t)=>time(...t.slice(0,4))+' --> '+time(...t.slice(4,8)))
       .replace(/\{\\[^}]*\}|<(?!\/?[ibu]>)[^>\n]*>/gi,'')+'\n';
@@ -305,15 +407,52 @@ function shiftCues() {
 }
 
 function renderSubtitles() {
-  const by=subtitle?.track ? offset() : 0, on=subtitlesOn();
-  $('#subtitles').innerHTML=!subtitle ? '' : !subtitle.track ?
-    `<button class="button" data-sub="file">${icon('captions')}Add subtitles</button>` :
-    `<button class="button ${on?'saved':''}" data-sub="toggle" aria-pressed="${on}" title="Show or hide subtitles (C)">${icon('captions')}Subtitles</button>
-    <button class="button square" data-sub="-0.5" aria-label="Show subtitles 0.5 seconds earlier" title="0.5 seconds earlier">−</button>
-    <output title="Subtitle timing">${by>0?'+':''}${by.toFixed(1)} s</output>
-    <button class="button square" data-sub="0.5" aria-label="Show subtitles 0.5 seconds later" title="0.5 seconds later">+</button>
-    <button class="button" data-sub="file">Change</button>
-    <button class="button square" data-sub="remove" aria-label="Remove subtitles" title="Remove subtitles">${icon('trash')}</button>`;
+  const track=!!subtitle?.track, on=subtitlesOn(), by=track?offset():0;
+  control('subtitles').classList.toggle('on',on);
+  const toggle=$('[data-sub=toggle]');
+  toggle.hidden=$('#timing').hidden=$('[data-sub=remove]').hidden=!track;
+  toggle.textContent=on?'On':'Off';
+  toggle.ariaPressed=on;
+  toggle.title='Show or hide subtitles (C)';
+  $('#timing output').textContent=(by>0?'+':'')+by.toFixed(1)+' s';
+}
+
+/** The subtitles found on OpenSubtitles, in the chosen language. */
+function renderFound() {
+  const {found,source}=subtitle, select=$('#language');
+  select.hidden=!found?.length;
+  if(!found?.length) {
+    $('#found').textContent=found ? 'No subtitles found on OpenSubtitles.' : 'Searching OpenSubtitles…';
+    return;
+  }
+  const codes=[...new Set(found.map(s=>s.lang))].sort((a,b)=>languageName(a).localeCompare(languageName(b)));
+  const wanted=localStorage.getItem('ftor.language') || 'eng';
+  const lang=codes.includes(wanted) ? wanted : codes.includes('eng') ? 'eng' : codes[0];
+  select.innerHTML=codes.map(c=>`<option value="${escapeHTML(c)}" ${c===lang?'selected':''}>${escapeHTML(languageName(c))}</option>`).join('');
+  $('#found').innerHTML=found.filter(s=>s.lang===lang).map(s=>
+    `<button data-found="${escapeHTML(s.id)}" class="${s.id===source?'on':''}">${escapeHTML(s.name)}</button>`).join('');
+}
+
+async function searchSubtitles() {
+  const mine=subtitle;
+  if(mine.found) return;
+  renderFound();
+  try {
+    const response=await fetch(`https://opensubtitles-v3.strem.io/subtitles/movie/${mine.id}.json`,{signal:AbortSignal.timeout(20000)});
+    if(!response.ok) throw new Error();
+    mine.found=(await response.json()).subtitles.map(({id,lang,url,subtitleFileName,movieReleaseName})=>
+      ({id:String(id),lang,url,name:(subtitleFileName || movieReleaseName || 'Subtitles '+id).replace(/\.(srt|vtt)$/i,'')}));
+    if(subtitle===mine) renderFound();
+  } catch {
+    if(subtitle===mine) $('#found').textContent='Unable to reach OpenSubtitles. Open this menu again to retry.';
+  }
+}
+
+function openMenu(show) {
+  menu.hidden=!show;
+  control('subtitles').ariaExpanded=show;
+  wake();
+  if(show && subtitle) searchSubtitles();
 }
 
 function showSubtitles(on) {
@@ -324,7 +463,7 @@ function dropTrack() {
   if(!subtitle?.track) return;
   URL.revokeObjectURL(subtitle.track.src);
   subtitle.track.remove();
-  subtitle.track=undefined;
+  subtitle.track=subtitle.source=undefined;
 }
 
 function setSubtitles(vtt) {
@@ -336,10 +475,12 @@ function setSubtitles(vtt) {
     track.src=URL.createObjectURL(new Blob([vtt],{type:'text/vtt'}));
     track.onload=shiftCues;
     subtitle.track=track;
+    subtitle.source=vtt.match(/^WEBVTT (\S+)/)?.[1];
     video.append(track);
     showSubtitles(localStorage.getItem('ftor.subtitles')!=='off');
   }
   renderSubtitles();
+  if(subtitle.found) renderFound();
 }
 
 async function loadSubtitles(id) {
@@ -350,7 +491,23 @@ async function loadSubtitles(id) {
   if(subtitle===mine && !mine.track) setSubtitles(vtt);
 }
 
-// Also fires for the subtitle menu of the browser's own controls.
+async function saveSubtitles(mine,buffer,source,name) {
+  if(buffer.byteLength>1048576) throw new Error('This subtitle file is larger than 1 MB.');
+  const vtt=toVtt(buffer,source,name);
+  await api('subtitles/'+mine.id,vtt,'PUT');
+  localStorage.removeItem(offsetKey(mine.id));
+  localStorage.setItem('ftor.subtitles','on');
+  if(subtitle===mine) setSubtitles(vtt);
+}
+
+async function pickSubtitles(id) {
+  const mine=subtitle, {url,name}=mine.found.find(s=>s.id===id);
+  const response=await fetch(url,{signal:AbortSignal.timeout(20000)}).catch(()=>null);
+  if(!response?.ok) throw new Error('Unable to get these subtitles. Try another one.');
+  await saveSubtitles(mine,await response.arrayBuffer(),id,name);
+}
+
+// Also fires for the subtitle menu of an iPhone's full-screen player.
 video.textTracks.onchange=()=>{
   if(!subtitle?.track) return;
   localStorage.setItem('ftor.subtitles',subtitlesOn()?'on':'off');
@@ -358,23 +515,34 @@ video.textTracks.onchange=()=>{
   renderSubtitles();
 };
 
-$('#subtitles').onclick=async e=>{
-  const action=e.target.closest('button')?.dataset.sub;
-  if(!action) return;
-  if(action==='file') $('#subtitle-file').click();
-  else if(action==='toggle') showSubtitles(!subtitlesOn());
-  else if(action==='remove') {
-    if(!confirm('Remove the subtitles of this movie from the server?')) return;
-    const mine=subtitle;
-    try {
+$('#language').onchange=e=>{
+  localStorage.setItem('ftor.language',e.target.value);
+  renderFound();
+  $('#found').scrollTop=0;
+};
+
+menu.onclick=async e=>{
+  const button=e.target.closest('button'), action=button?.dataset.sub, mine=subtitle;
+  if(!button) return;
+  try {
+    if(button.dataset.found) {
+      button.disabled=true;
+      await pickSubtitles(button.dataset.found);
+    } else if(action==='file') $('#subtitle-file').click();
+    else if(action==='toggle') showSubtitles(!subtitlesOn());
+    else if(action==='remove') {
+      if(!confirm('Remove the subtitles of this movie from the server?')) return;
       await api('subtitles/'+mine.id,undefined,'DELETE');
       localStorage.removeItem(offsetKey(mine.id));
       if(subtitle===mine) setSubtitles('');
-    } catch(err) {toast(err.message)}
-  } else {
-    localStorage.setItem(offsetKey(subtitle.id),offset()+Number(action));
-    shiftCues();
-    renderSubtitles();
+    } else {
+      localStorage.setItem(offsetKey(mine.id),offset()+Number(action));
+      shiftCues();
+      renderSubtitles();
+    }
+  } catch(err) {
+    button.disabled=false;
+    toast(err.message);
   }
 };
 
@@ -382,15 +550,18 @@ $('#subtitle-file').onchange=async e=>{
   const [file]=e.target.files, mine=subtitle;
   if(!file || !mine) return;
   try {
-    if(file.size>1048576) throw new Error('This subtitle file is larger than 1 MB.');
-    const vtt=toVtt(await file.arrayBuffer());
-    await api('subtitles/'+mine.id,vtt,'PUT');
-    localStorage.removeItem(offsetKey(mine.id));
-    localStorage.setItem('ftor.subtitles','on');
-    if(subtitle===mine) setSubtitles(vtt);
+    await saveSubtitles(mine,await file.arrayBuffer(),'file',file.name);
   } catch(err) {toast(err.message)}
   e.target.value='';
 };
+
+setControl('subtitles','captions');
+setControl('pip','pip');
+control('pip').hidden=!document.pictureInPictureEnabled;
+showTime();
+showVolume();
+showPlaying();
+showFull();
 
 function detach() {
   hls?.destroy();
@@ -431,6 +602,7 @@ async function play(file) {
   open(file,live,Number(localStorage.getItem('ftor.time.'+file)));
   playingLabel(job);
   loadSubtitles(job.id);
+  wake();
   player.showModal();
 }
 
@@ -442,7 +614,15 @@ function followDownload() {
   playingLabel(job);
 }
 $('#close').onclick=()=>player.close();
+// Escape closes an open subtitle menu before the player.
+player.oncancel=e=>{
+  if(menu.hidden) return;
+  e.preventDefault();
+  openMenu(false);
+};
 player.onclose=()=>{
+  if(document.fullscreenElement) document.exitFullscreen();
+  openMenu(false);
   playing=undefined;
   dropTrack();
   subtitle=undefined;
@@ -529,9 +709,6 @@ app.addEventListener('click',async e=>{
     b.disabled=false;
     toast(err.message);
   }
-});
-window.addEventListener('keydown',e=>{
-  if(e.key.toLowerCase()==='c' && !e.metaKey && !e.ctrlKey && !e.altKey && player.open && subtitle?.track) showSubtitles(!subtitlesOn());
 });
 $('#search').onsubmit=e=>{
   e.preventDefault();

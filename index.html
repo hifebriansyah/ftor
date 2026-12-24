@@ -32,10 +32,33 @@
 </header>
 <main class="wrap" id="app"></main>
 <dialog id="player">
-  <div class="row"><strong id="playing"></strong><div id="subtitles"></div>
-    <input id="subtitle-file" type="file" accept=".srt,.vtt" hidden>
-    <button aria-label="Close player" id="close">×</button></div>
-  <video controls playsinline></video>
+  <div class="row"><strong id="playing"></strong><button aria-label="Close player" id="close">×</button></div>
+  <div id="screen" tabindex="-1" autofocus>
+    <video playsinline></video>
+    <div id="controls">
+      <input id="seek" type="range" min="0" max="1000" step="any" value="0" aria-label="Seek">
+      <div>
+        <button data-control="play"></button>
+        <button data-control="mute"></button>
+        <input id="volume" type="range" min="0" max="1" step="any" value="1" aria-label="Volume">
+        <span id="time"></span>
+        <button data-control="rate" aria-label="Playback speed" title="Playback speed">1×</button>
+        <button data-control="subtitles" aria-label="Subtitles" title="Subtitles" aria-expanded="false" aria-controls="subtitles"></button>
+        <button data-control="pip" aria-label="Picture in picture" title="Picture in picture"></button>
+        <button data-control="full"></button>
+      </div>
+    </div>
+    <div id="subtitles" role="group" aria-label="Subtitles" hidden>
+      <div class="line"><strong>Subtitles</strong><button data-sub="toggle"></button></div>
+      <div class="line" id="timing"><span>Timing</span>
+        <button data-sub="-0.5" aria-label="Show subtitles 0.5 seconds earlier">−</button><output></output>
+        <button data-sub="0.5" aria-label="Show subtitles 0.5 seconds later">+</button></div>
+      <div class="line"><select id="language" aria-label="Subtitle language"></select></div>
+      <div id="found"></div>
+      <div class="line"><button data-sub="file">Use my own file</button><button data-sub="remove">Remove</button></div>
+    </div>
+  </div>
+  <input id="subtitle-file" type="file" accept=".srt,.vtt" hidden>
 </dialog>
 <div role="status" id="toast"></div>
 </body>
